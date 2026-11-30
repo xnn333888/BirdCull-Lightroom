@@ -78,3 +78,22 @@ cd BirdCull-Lightroom
 - **[Ultralytics YOLO11](https://github.com/ultralytics/ultralytics)** & **[MLX-VLM](https://github.com/Blaizzy/mlx-vlm)**。
 
 为保持与上游 AGPL-3.0 组件的合规兼容，本项目采用 **GNU AGPL-3.0** 协议发布（见 `LICENSE`）。
+
+---
+
+## 交流群与赞赏支持
+
+欢迎扫码添加作者微信（备注「**鸟友**」拉进 **🐦鸟友工具箱** 交流群）反馈筛片问题、交流拍鸟经验；如果这个工具帮你在筛片上省下了大量时间，也欢迎赞赏请作者喝杯咖啡 ☕️
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/assets/wechat-group.jpg" width="220" alt="添加作者微信进 🐦鸟友工具箱 交流群" /><br />
+      <sub><b>添加作者微信进群</b><br />备注「鸟友」拉进 🐦鸟友工具箱</sub>
+    </td>
+    <td align="center">
+      <img src="docs/assets/wechat-sponsor.jpg" width="220" alt="微信赞赏支持" /><br />
+      <sub><b>微信赞赏支持</b><br />感谢支持开源维护</sub>
+    </td>
+  </tr>
+</table>
