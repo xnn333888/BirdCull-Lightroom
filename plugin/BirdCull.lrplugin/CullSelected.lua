@@ -322,12 +322,22 @@ local function runCullWorkflow()
 
     -- Silent health check (auto-started LaunchAgent should already be running)
     local healthBody = LrHttp.get(cfg.serverUrl .. '/health', {}, 4)
-    if not healthBody then
+    local healthOk, health = pcall(Json.decode, healthBody or '')
+    if not healthOk or type(health) ~= 'table' or not health.ok then
         LrDialogs.message(
             'BirdCull 后台引擎未就绪',
-            '未检测到本地 AI 后台服务，请重新运行一次安装脚本（scripts/install_autostart.sh）后重试。',
+            '未检测到本地 AI 后台服务，请先从应用程序或开始菜单打开 BirdCull，再重试。',
             'warning'
         )
+        return
+    end
+
+    if health.yolo_ready == false then
+        LrDialogs.message('BirdCull 模型未就绪', '请重新运行 BirdCull 安装程序下载模型。', 'warning')
+        return
+    end
+    if health.deep_supported == false and (cfg.mode == 'deep' or cfg.mode == 'full') then
+        LrDialogs.message('BirdCull', '深度 AI 精评需要 Apple Silicon，请选择标准筛片。', 'info')
         return
     end
 

@@ -1,0 +1,63 @@
+param([switch]$Background, [switch]$Restart)
+$ErrorActionPreference = 'Stop'
+$DataDir = Join-Path $env:LOCALAPPDATA 'BirdCull'
+$Python = Join-Path $DataDir 'runtime\Scripts\python.exe'
+$Logs = Join-Path $DataDir 'logs'
+$PidPath = Join-Path $DataDir 'server.pid'
+$Url = 'http://127.0.0.1:8765/'
+$env:BIRDCULL_DATA_DIR = $DataDir
+$env:PYTHONUTF8 = '1'
+
+function Test-BirdCull {
+    try {
+        $Health = Invoke-RestMethod -Uri ($Url + 'health') -TimeoutSec 2
+        return $Health.service -eq 'BirdCull' -and $Health.version -eq $Version -and $Health.yolo_ready
+    } catch { return $false }
+}
+
+$Mutex = [Threading.Mutex]::new($false, 'Local\BirdCullLauncher')
+$Locked = $false
+try {
+    try { $Locked = $Mutex.WaitOne([TimeSpan]::FromSeconds(90)) }
+    catch [Threading.AbandonedMutexException] { $Locked = $true }
+    if (-not $Locked) { throw 'Another BirdCull startup is in progress.' }
+    if (-not (Test-Path -LiteralPath $Python)) { throw 'Run the BirdCull installer first.' }
+    $Version = & $Python -c 'from birdcull import __version__; print(__version__)'
+    if ($LASTEXITCODE -ne 0) { throw 'BirdCull Python is unavailable.' }
+
+    if ($Restart -and (Test-Path -LiteralPath $PidPath)) {
+        $ServerPid = 0
+        if ([int]::TryParse((Get-Content -LiteralPath $PidPath -Raw).Trim(), [ref]$ServerPid) -and $ServerPid -gt 0) {
+            $Previous = Get-CimInstance Win32_Process -Filter "ProcessId=$ServerPid"
+            if ($Previous.ExecutablePath -eq $Python -and $Previous.CommandLine -match '-m birdcull\.cli serve') {
+                $Child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$ServerPid" |
+                    Where-Object { $_.CommandLine -match '-m birdcull\.cli serve' }
+                if ($Child) { $Child | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } }
+                Stop-Process -Id $ServerPid -ErrorAction SilentlyContinue
+                Wait-Process -Id $ServerPid -Timeout 10 -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    if (-not (Test-BirdCull)) {
+        $Server = Start-Process -FilePath $Python -ArgumentList @('-m', 'birdcull.cli', 'serve') -WorkingDirectory $DataDir -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Logs 'server.out.log') -RedirectStandardError (Join-Path $Logs 'server.err.log')
+        Set-Content -LiteralPath $PidPath -Value $Server.Id
+        for ($Attempt = 0; $Attempt -lt 60 -and -not (Test-BirdCull); $Attempt++) {
+            if ($Server.HasExited) { break }
+            Start-Sleep -Seconds 1
+        }
+    }
+    if (-not (Test-BirdCull)) {
+        throw "BirdCull did not start. Check port 8765 and $Logs\server.err.log."
+    }
+    if (-not $Background) { Start-Process $Url }
+} catch {
+    if (-not $Background) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'BirdCull')
+    }
+    throw
+} finally {
+    if ($Locked) { $Mutex.ReleaseMutex() }
+    $Mutex.Dispose()
+}

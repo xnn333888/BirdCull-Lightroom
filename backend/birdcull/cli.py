@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List
 
 from .config import (
+    DEEP_MODE_SUPPORTED,
     DEFAULT_VLM_MODEL,
     FAST_VLM_MODEL,
     IMAGE_EXTENSIONS,
@@ -43,9 +44,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_download_models(args: argparse.Namespace) -> int:
+    if args.vlm != "none" and not DEEP_MODE_SUPPORTED:
+        print("深度 AI 精评需要 Apple Silicon。请使用 --vlm none。", file=sys.stderr)
+        return 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     print(">>> 1/4 Checking YOLO11l-seg model ...")
-    yolo_path = ensure_yolo_model()
+    yolo_path = ensure_yolo_model(endpoint=args.hf_endpoint)
     print(f"    OK: {yolo_path}")
 
     print(">>> 2/4 Checking CUB-200 bird eye/beak keypoint model ...")
@@ -62,6 +66,10 @@ def cmd_download_models(args: argparse.Namespace) -> int:
     else:
         print("    WARN: SuperFlier download failed; fast flight tagging will be skipped.")
 
+    if args.require_standard and not (kp_path and fl_path):
+        print("标准筛片模型下载不完整。请检查网络后重试。", file=sys.stderr)
+        return 1
+
     if args.vlm != "none":
         model_id = DEFAULT_VLM_MODEL if args.vlm == "7b" else FAST_VLM_MODEL
         print(f">>> 4/4 Pre-downloading optional Apple MLX VLM model ({model_id}) ...")
@@ -73,6 +81,9 @@ def cmd_download_models(args: argparse.Namespace) -> int:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
+    if args.mode in ("deep", "full") and not DEEP_MODE_SUPPORTED:
+        print("深度 AI 精评需要 Apple Silicon。请选择 standard 模式。", file=sys.stderr)
+        return 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     from .pipeline import BirdCullPipeline
 
@@ -133,6 +144,7 @@ def main() -> int:
 
     p_dl = sub.add_parser("download-models", help="Download and verify required local AI models")
     p_dl.add_argument("--vlm", choices=["7b", "3b", "none"], default="7b")
+    p_dl.add_argument("--require-standard", action="store_true", help="Fail if any standard model is unavailable")
     p_dl.add_argument("--hf-endpoint", default=None, help="Optional HF mirror e.g. https://hf-mirror.com")
     p_dl.set_defaults(func=cmd_download_models)
 

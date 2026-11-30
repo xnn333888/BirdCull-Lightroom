@@ -1,6 +1,6 @@
 # BirdCull — 本地 AI 鸟类摄影高速筛片与 Lightroom Classic 原生插件
 
-专为 **Apple Silicon Mac** 设计的纯本地、非破坏性鸟类摄影筛片工具：
+面向 **macOS 和 Windows** 的纯本地、非破坏性鸟类摄影筛片工具：
 - **实测速度**：M4 Pro 24GB 上扫描 **1,988 张 Nikon Z8 `.NEF` 原片仅需约 3 分钟（~0.093 秒/张）**。
 - **Lightroom Classic 原生体验**：内置 `BirdCull.lrplugin` 插件 + 原生内置实时悬浮监控小窗，逐张滚动展示正在识别的照片及明确的 **留用 / 不留用 / 排除理由**，自动写入星级、留用/排除旗标、中文层级关键词及右侧专属元数据面板。
 - **开机静默自启**：通过 macOS 原生 `LaunchAgent` 后台运行，空闲 15 分钟自动释放大模型显存，平时仅占几十 MB 内存，**装一次之后无需再手动开终端**。
@@ -26,38 +26,42 @@
 
 ---
 
-## 一键安装（macOS Apple Silicon）
+## 安装与启动
+
+首次安装需要联网下载 Python 运行环境和标准筛片模型。装好后，标准筛片和照片预览在本机运行。深度 AI 精评仅在 Apple Silicon 上可用，首次使用会另行下载视觉模型。
+
+| 平台 | 安装入口 | 启动入口 |
+| --- | --- | --- |
+| macOS 15+ · Apple Silicon / Intel | 打开 DMG，或解压 ZIP，再双击 `Install.command` | Finder → 前往 → 个人 → 应用程序 → BirdCull |
+| Windows 10/11 · x64 | 运行 `setup.exe`，或解压 ZIP 后双击 `Install.cmd` | 开始菜单 → BirdCull |
+
+已发布的版本见 [GitHub Releases](https://github.com/xnn333888/BirdCull-Lightroom/releases)。预览安装包未经过 Apple 公证或 Windows 代码签名。
+
+装好后重启 **Lightroom Classic**，在图库选中照片，打开 **图库 → 增效工具额外功能 → 鸟类智能筛片 (BirdCull)…**。如果菜单没有显示，可在 **文件 → 增效工具管理器 → 添加** 中选择安装目录下的 `BirdCull.lrplugin`。
+
+- macOS 插件目录为 `~/Library/Application Support/Adobe/Lightroom/Modules`，安装日志在 `~/Library/Application Support/BirdCull/logs`。
+- Windows 插件目录为 `%APPDATA%\Adobe\Lightroom\Modules`，安装日志在 `%LOCALAPPDATA%\BirdCull\logs`。若旧版 BirdCull 正在运行，先退出旧版再安装。
+
+云端版 Lightroom 或按文件夹筛片时，打开 BirdCull 会进入本地网页 `http://127.0.0.1:8765/`。勾选「写入 XMP」可把星级等结果写入伴随文件。
+
+### 从源码安装（Apple Silicon）
 
 ```bash
 git clone https://github.com/xnn333888/BirdCull-Lightroom.git
 cd BirdCull-Lightroom
-
-# 1. 创建隔离的 Python 3.12 环境并安装全部依赖（不污染系统）
 ./scripts/install_env.sh
-
-# 2. 下载本地轻量模型（YOLO11l-seg + CUB-200 鸟眼关键点 + SuperFlier 飞版）
 ./scripts/download_models.sh none
-# 如需可选的 7B 本地视觉大模型深度精评（约 5.6GB）：
-# ./scripts/download_models.sh 7b
-
-# 3. 挂载 Lightroom Classic 插件 + 注册 macOS 开机后台自启
 ./scripts/install_lrc_plugin.sh
 ./scripts/install_autostart.sh
 ```
 
-重启 **Lightroom Classic** 后，在图库选中一批鸟片，点击 **`图库 > 增效工具额外功能 > 鸟类智能筛片 (BirdCull)...`** 即可开始筛片。
+禁用 macOS 登录自启可运行 `./scripts/uninstall_autostart.sh`。
 
-### 云端版 Lightroom (`Lr`) 或文件夹批量预筛
-- 双击 `scripts/打开BirdCull筛片助手.command` 打开本地图形界面，选择文件夹并勾选「自动写入非破坏性 `.xmp`」；
-- 或命令行运行：
-  ```bash
-  .venv/bin/birdcull scan /你的照片目录 --mode standard --xmp --top-k 1
-  ```
+### 构建安装包
 
-### 卸载开机自启
-```bash
-./scripts/uninstall_autostart.sh
-```
+使用 Python 3.11 或 3.12，先运行 `python -m pip install hatchling`，再运行 `python packaging/build.py macos` 或 `python packaging/build.py windows`。产物在 `dist/`。加 `--native` 可在 macOS 构建 DMG，或使用 PATH 中的 NSIS 3 `makensis` 构建 Windows EXE。
+
+GitHub Actions 在 Apple Silicon、Intel Mac 和 Windows x64 上验证安装包内的程序。与 `pyproject.toml` 版本一致的 `v*` 标签验证通过后生成 GitHub 预发布草稿。
 
 ---
 

@@ -1,3 +1,8 @@
 """BirdCull local AI culling engine."""
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("birdcull")
+except PackageNotFoundError:
+    __version__ = "0.5.0rc2"
