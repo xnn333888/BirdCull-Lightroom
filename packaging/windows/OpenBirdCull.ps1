@@ -1,7 +1,12 @@
 param([switch]$Background, [switch]$Restart)
 $ErrorActionPreference = 'Stop'
 $DataDir = Join-Path $env:LOCALAPPDATA 'BirdCull'
-$Python = Join-Path $DataDir 'runtime\Scripts\python.exe'
+$Marker = Join-Path $DataDir 'runtime-path'
+$Python = if (Test-Path -LiteralPath $Marker) {
+    (Get-Content -LiteralPath $Marker -Raw -Encoding UTF8).TrimEnd("`r", "`n")
+} else {
+    Join-Path $DataDir 'runtime\Scripts\python.exe'
+}
 $Logs = Join-Path $DataDir 'logs'
 $PidPath = Join-Path $DataDir 'server.pid'
 $Url = 'http://127.0.0.1:8765/'
@@ -29,7 +34,12 @@ try {
         $ServerPid = 0
         if ([int]::TryParse((Get-Content -LiteralPath $PidPath -Raw).Trim(), [ref]$ServerPid) -and $ServerPid -gt 0) {
             $Previous = Get-CimInstance Win32_Process -Filter "ProcessId=$ServerPid"
-            if ($Previous.ExecutablePath -eq $Python -and $Previous.CommandLine -match '-m birdcull\.cli serve') {
+            $PreviousPath = $Previous.ExecutablePath
+            $LegacyPython = Join-Path $DataDir 'runtime\Scripts\python.exe'
+            $ManagedRuntimes = (Join-Path $DataDir 'runtimes') + '\'
+            $IsBirdCullPython = $PreviousPath -and ($PreviousPath -eq $LegacyPython -or
+                $PreviousPath.StartsWith($ManagedRuntimes, [StringComparison]::OrdinalIgnoreCase))
+            if ($IsBirdCullPython -and $Previous.CommandLine -match '-m birdcull\.cli serve') {
                 $Child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$ServerPid" |
                     Where-Object { $_.CommandLine -match '-m birdcull\.cli serve' }
                 if ($Child) { $Child | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } }

@@ -5,7 +5,11 @@ data_dir="$HOME/Library/Application Support/BirdCull"
 job="gui/$(id -u)/com.birdcull.server"
 url="http://127.0.0.1:8765/"
 check_only="${1:-}"
-python="$data_dir/runtime/bin/python"
+if [[ -f "$data_dir/runtime-path" ]]; then
+    IFS= read -r python < "$data_dir/runtime-path"
+else
+    python="$data_dir/runtime/bin/python"
+fi
 
 health() {
     curl -fsS --noproxy "*" --max-time 2 "${url}health" 2>/dev/null |

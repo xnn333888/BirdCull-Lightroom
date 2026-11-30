@@ -28,14 +28,15 @@
 
 ## 安装与启动
 
-首次安装需要联网下载 Python 运行环境和标准筛片模型。装好后，标准筛片和照片预览在本机运行。深度 AI 精评仅在 Apple Silicon 上可用，首次使用会另行下载视觉模型。
+从 [GitHub Releases](https://github.com/xnn333888/BirdCull-Lightroom/releases) 下载离线安装包。安装包已包含 Python、运行依赖和三个标准筛片模型，下载后可以断网安装和筛片。Apple Silicon 的可选深度精评模型首次使用时另行下载。
 
 | 平台 | 安装入口 | 启动入口 |
 | --- | --- | --- |
-| macOS 15+ · Apple Silicon / Intel | 打开 DMG，或解压 ZIP，再双击 `Install.command` | Finder → 前往 → 个人 → 应用程序 → BirdCull |
-| Windows 10/11 · x64 | 运行 `setup.exe`，或解压 ZIP 后双击 `Install.cmd` | 开始菜单 → BirdCull |
+| macOS 15+ · Apple Silicon | 打开 `macos-arm64-offline.dmg`，双击「Install BirdCull」 | Finder → 前往 → 个人 → 应用程序 → BirdCull |
+| macOS 15+ · Intel | 打开 `macos-x64-offline.dmg`，双击「Install BirdCull」 | Finder → 前往 → 个人 → 应用程序 → BirdCull |
+| Windows 10/11 · x64 | 双击 `windows-x64-offline-setup.exe` | 开始菜单 → BirdCull |
 
-已发布的版本见 [GitHub Releases](https://github.com/xnn333888/BirdCull-Lightroom/releases)。预览安装包未经过 Apple 公证或 Windows 代码签名。
+预览安装包没有受信任的开发者签名。
 
 装好后重启 **Lightroom Classic**，在图库选中照片，打开 **图库 → 增效工具额外功能 → 鸟类智能筛片 (BirdCull)…**。如果菜单没有显示，可在 **文件 → 增效工具管理器 → 添加** 中选择安装目录下的 `BirdCull.lrplugin`。
 
@@ -59,9 +60,7 @@ cd BirdCull-Lightroom
 
 ### 构建安装包
 
-使用 Python 3.11 或 3.12，先运行 `python -m pip install hatchling`，再运行 `python packaging/build.py macos` 或 `python packaging/build.py windows`。产物在 `dist/`。加 `--native` 可在 macOS 构建 DMG，或使用 PATH 中的 NSIS 3 `makensis` 构建 Windows EXE。
-
-GitHub Actions 在 Apple Silicon、Intel Mac 和 Windows x64 上验证安装包内的程序。与 `pyproject.toml` 版本一致的 `v*` 标签验证通过后生成 GitHub 预发布草稿。
+在目标平台上安装 Python、Hatchling 和 uv 后运行 `python packaging/build.py`。Windows 构建还需要 PATH 中的 NSIS 3。构建时会联网准备运行环境和模型，并在阻断外部连接的情况下验证离线安装与标准筛片。产物在 `dist/`。
 
 ---
 
