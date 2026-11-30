@@ -40,7 +40,7 @@ local function sectionsForTopOfDialog(f, propertyTable)
                                 if not body then
                                     LrDialogs.message(
                                         '无法连接本地服务',
-                                        '请确认已安装后台自启（scripts/install_autostart.sh）或手动启动 scripts/启动BirdCull服务.command。',
+                                        '请先从应用程序或开始菜单打开 BirdCull，再测试连接。',
                                         'warning'
                                     )
                                     return

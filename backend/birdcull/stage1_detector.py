@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
+import platform
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
@@ -16,11 +18,16 @@ from .config import (
     DEFAULT_FLIGHT_MODEL,
     DEFAULT_KEYPOINT_MODEL,
     DEFAULT_YOLO_MODEL,
+    FLIGHT_MODEL_SHA256,
+    KEYPOINT_MODEL_SHA256,
+    YOLO_MODEL_SHA256,
     Stage1Result,
 )
 from .image_io import PhotoData
+from .models_manager import sha256_file
 
 logger = logging.getLogger(__name__)
+INTEL_MAC = sys.platform == "darwin" and platform.machine() == "x86_64"
 
 # COCO class ID for bird
 COCO_BIRD_CLASS = 14
@@ -331,6 +338,8 @@ class Stage1Detector:
             raise FileNotFoundError(
                 f"YOLO model not found at {self.yolo_model_path}. Run scripts/download_models.sh first."
             )
+        if INTEL_MAC and sha256_file(self.yolo_model_path) != YOLO_MODEL_SHA256:
+            raise ValueError("YOLO 权重校验失败，请重新下载 BirdCull 标准模型。")
         logger.info("Loading YOLO11 segmentation model from %s on %s", self.yolo_model_path, self.device)
         self._yolo = YOLO(str(self.yolo_model_path))
 
@@ -345,6 +354,9 @@ class Stage1Detector:
         import torch
         from torchvision import transforms
 
+        if INTEL_MAC and sha256_file(self.keypoint_model_path) != KEYPOINT_MODEL_SHA256:
+            logger.warning("Keypoint model checksum mismatch; using segmentation sharpness.")
+            return
         logger.info("Loading CUB-200 keypoint model from %s on %s", self.keypoint_model_path, self.device)
         model = _build_part_localizer()
         ckpt = torch.load(str(self.keypoint_model_path), map_location="cpu", weights_only=True)
@@ -381,6 +393,9 @@ class Stage1Detector:
         import torch
         from torchvision import transforms
 
+        if INTEL_MAC and sha256_file(self.flight_model_path) != FLIGHT_MODEL_SHA256:
+            logger.warning("Flight model checksum mismatch; skipping flight classification.")
+            return
         logger.info("Loading SuperFlier model from %s on %s", self.flight_model_path, self.device)
         model = _build_flight_classifier()
         state = torch.load(str(self.flight_model_path), map_location="cpu", weights_only=True)

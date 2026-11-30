@@ -20,8 +20,8 @@ from .config import (
     KEYPOINT_MODEL_FILENAME,
     KEYPOINT_MODEL_REPO,
     KEYPOINT_MODEL_SHA256,
-    MODELS_DIR,
     PROJECT_DIR,
+    YOLO_MODEL_SHA256,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,37 +35,36 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def ensure_yolo_model(target: Path = DEFAULT_YOLO_MODEL) -> Path:
+def ensure_yolo_model(
+    target: Path = DEFAULT_YOLO_MODEL, endpoint: Optional[str] = None
+) -> Path:
     """Ensure yolo11l-seg.pt exists in project models/ directory."""
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    if target.exists() and target.stat().st_size > 10_000_000:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file() and sha256_file(target) == YOLO_MODEL_SHA256:
         return target
 
-    ref_model = PROJECT_DIR / "references" / "SuperPicky" / "models" / "yolo11l-seg.pt"
-    if ref_model.exists():
-        logger.info("Copying yolo11l-seg.pt from references/SuperPicky/models ...")
+    ref_model = PROJECT_DIR / "references" / "SuperPicky" / "models" / target.name
+    if ref_model.is_file() and sha256_file(ref_model) == YOLO_MODEL_SHA256:
         shutil.copy2(ref_model, target)
         return target
 
-    from huggingface_hub import hf_hub_download
-
-    os.environ["HF_HOME"] = str(HF_CACHE_DIR)
-    downloaded = hf_hub_download(
-        repo_id="Ultralytics/YOLO11",
-        filename="yolo11l-seg.pt",
-        local_dir=str(MODELS_DIR),
+    downloaded = _download_verified_weight(
+        "Ultralytics/YOLO11", DEFAULT_YOLO_MODEL.name, YOLO_MODEL_SHA256, target, endpoint
     )
-    return Path(downloaded)
+    if downloaded is None:
+        raise RuntimeError("无法下载或校验 YOLO 模型。请检查网络后重试。")
+    return downloaded
 
 
-def _download_superpicky_weight(
+def _download_verified_weight(
+    repository: str,
     filename: str,
     expected_sha256: str,
     target: Path,
     endpoint: Optional[str] = None,
 ) -> Optional[Path]:
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    if target.exists():
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file():
         if sha256_file(target) == expected_sha256:
             return target
         logger.warning("Existing %s checksum mismatch; re-downloading.", filename)
@@ -86,15 +85,18 @@ def _download_superpicky_weight(
         try:
             logger.info("Downloading %s from %s ...", filename, ep)
             downloaded = hf_hub_download(
-                repo_id=KEYPOINT_MODEL_REPO,
+                repo_id=repository,
                 filename=filename,
-                local_dir=str(MODELS_DIR),
+                local_dir=str(target.parent),
                 endpoint=ep,
+                force_download=(target.parent / filename).exists(),
             )
             p = Path(downloaded)
             if p.exists() and sha256_file(p) == expected_sha256:
-                logger.info("Model verified: %s", p)
-                return p
+                if p != target:
+                    shutil.copy2(p, target)
+                logger.info("Model verified: %s", target)
+                return target
             logger.warning("Downloaded %s failed sha256 verification.", filename)
         except Exception as exc:
             logger.warning("Download from %s failed: %s", ep, exc)
@@ -106,8 +108,8 @@ def ensure_keypoint_model(
     endpoint: Optional[str] = None,
 ) -> Optional[Path]:
     """Download CUB-200 bird eye/beak keypoint ResNet50 weights if missing."""
-    return _download_superpicky_weight(
-        KEYPOINT_MODEL_FILENAME, KEYPOINT_MODEL_SHA256, target, endpoint=endpoint
+    return _download_verified_weight(
+        KEYPOINT_MODEL_REPO, KEYPOINT_MODEL_FILENAME, KEYPOINT_MODEL_SHA256, target, endpoint=endpoint
     )
 
 
@@ -116,8 +118,8 @@ def ensure_flight_model(
     endpoint: Optional[str] = None,
 ) -> Optional[Path]:
     """Download SuperFlier EfficientNet-B3 bird-in-flight weights if missing."""
-    return _download_superpicky_weight(
-        FLIGHT_MODEL_FILENAME, FLIGHT_MODEL_SHA256, target, endpoint=endpoint
+    return _download_verified_weight(
+        KEYPOINT_MODEL_REPO, FLIGHT_MODEL_FILENAME, FLIGHT_MODEL_SHA256, target, endpoint=endpoint
     )
 
 

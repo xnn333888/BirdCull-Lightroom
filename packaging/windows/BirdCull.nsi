@@ -1,0 +1,78 @@
+Unicode true
+RequestExecutionLevel user
+!include "LogicLib.nsh"
+!include "WinVer.nsh"
+!include "x64.nsh"
+
+!define PowerShell "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+!define LaunchArgs '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$LOCALAPPDATA\BirdCull\OpenBirdCull.ps1"'
+!define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\BirdCull"
+
+Name "BirdCull ${BirdCullVersion}"
+InstallDir "$LOCALAPPDATA\BirdCull\setup"
+OutFile "${OutputDirectory}\BirdCull-${BirdCullVersion}-windows-x64-cpu-setup.exe"
+SetCompressor /SOLID lzma
+ShowInstDetails show
+Page components
+Page instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
+
+Function .onInit
+    ${IfNot} ${RunningX64}
+    ${OrIfNot} ${AtLeastWin10}
+        MessageBox MB_ICONSTOP "BirdCull requires Windows 10 or later on a 64-bit x86 PC."
+        Abort
+    ${EndIf}
+    SetRegView 64
+FunctionEnd
+
+Section "BirdCull and Lightroom Classic plug-in"
+    SectionIn RO
+    SetShellVarContext current
+    SetOutPath "$INSTDIR"
+    File "Install.ps1"
+    File "OpenBirdCull.ps1"
+    File "README.md"
+    File "LICENSE"
+    File /r "payload"
+
+    ClearErrors
+    ${DisableX64FSRedirection}
+    ExecWait '"${PowerShell}" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Install.ps1" -NoLaunch' $0
+    ${EnableX64FSRedirection}
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+        MessageBox MB_ICONSTOP "BirdCull setup failed. See $LOCALAPPDATA\BirdCull\logs\install.log." /SD IDOK
+        SetErrorLevel 1
+        Quit
+    ${EndIf}
+
+    CreateShortCut "$SMPROGRAMS\BirdCull.lnk" "${PowerShell}" '${LaunchArgs}'
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    WriteRegStr HKCU "${UninstallKey}" "DisplayName" "BirdCull"
+    WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${BirdCullVersion}"
+    WriteRegStr HKCU "${UninstallKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+SectionEnd
+
+Section "Start BirdCull at sign-in"
+    CreateShortCut "$SMSTARTUP\BirdCull.lnk" "${PowerShell}" '${LaunchArgs} -Background'
+SectionEnd
+
+Function un.onInit
+    SetShellVarContext current
+    SetRegView 64
+FunctionEnd
+
+Section "Uninstall"
+    Delete "$SMPROGRAMS\BirdCull.lnk"
+    Delete "$SMSTARTUP\BirdCull.lnk"
+    DeleteRegKey HKCU "${UninstallKey}"
+    Delete "$INSTDIR\Install.ps1"
+    Delete "$INSTDIR\OpenBirdCull.ps1"
+    Delete "$INSTDIR\README.md"
+    Delete "$INSTDIR\LICENSE"
+    RMDir /r "$INSTDIR\payload"
+    Delete "$INSTDIR\Uninstall.exe"
+    RMDir "$INSTDIR"
+SectionEnd

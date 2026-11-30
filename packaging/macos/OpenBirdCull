@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+
+data_dir="$HOME/Library/Application Support/BirdCull"
+job="gui/$(id -u)/com.birdcull.server"
+url="http://127.0.0.1:8765/"
+check_only="${1:-}"
+python="$data_dir/runtime/bin/python"
+
+health() {
+    curl -fsS --noproxy "*" --max-time 2 "${url}health" 2>/dev/null |
+        "$python" -c 'import json, sys; from birdcull import __version__; h = json.load(sys.stdin); sys.exit(not (h.get("service") == "BirdCull" and h.get("version") == __version__ and h.get("yolo_ready")))' 2>/dev/null
+}
+
+if ! health; then
+    # kickstart without -k preserves a service that is already warming up.
+    launchctl kickstart "$job" 2>/dev/null || true
+fi
+for ((attempt = 0; attempt < 60; attempt++)); do
+    if health; then
+        if [[ "$check_only" != --check-only ]]; then
+            open "$url"
+        fi
+        exit 0
+    fi
+    sleep 1
+done
+echo "BirdCull 未能启动，请关闭占用 8765 端口的程序并检查 $data_dir/logs/server.err.log" >&2
+exit 1

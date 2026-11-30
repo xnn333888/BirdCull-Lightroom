@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import logging
 import subprocess
 import sys
@@ -18,7 +19,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from . import __version__
 from .config import (
+    DEEP_MODE_SUPPORTED,
     DEFAULT_FLIGHT_MODEL,
     DEFAULT_KEYPOINT_MODEL,
     DEFAULT_VLM_MODEL,
@@ -36,7 +39,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="BirdCull Local AI Server", version="0.2.0")
+app = FastAPI(title="BirdCull Local AI Server", version=__version__)
 _pipeline = BirdCullPipeline()
 _pipeline_lock = threading.Lock()
 _last_activity_ts = time.monotonic()
@@ -187,26 +190,52 @@ def monitor_job(job_id: str) -> HTMLResponse:
 
 @app.post("/pick-folder")
 def pick_folder() -> JSONResponse:
-    """Open native macOS Finder folder picker dialog."""
-    if sys.platform != "darwin":
-        raise HTTPException(status_code=400, detail="Native folder picker is only supported on macOS")
-    proc = subprocess.run(
-        ["osascript", "-e", 'POSIX path of (choose folder with prompt "选择要筛片的鸟类照片文件夹")'],
-        capture_output=True,
-        text=True,
-    )
+    """Return the selected folder, or an empty string on cancellation."""
+    if sys.platform == "darwin":
+        command = ["/usr/bin/osascript", "-e",
+                   'POSIX path of (choose folder with prompt "选择要筛片的鸟类照片文件夹")']
+    elif sys.platform == "win32":
+        script = """
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+$form = [Windows.Forms.Form]::new()
+$form.TopMost = $true
+$dialog = [Windows.Forms.FolderBrowserDialog]::new()
+try {
+    if ($dialog.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
+        [Console]::WriteLine($dialog.SelectedPath)
+    }
+} finally {
+    $dialog.Dispose()
+    $form.Dispose()
+}
+"""
+        command = ["powershell.exe", "-NoProfile", "-STA", "-Command", script]
+    else:
+        raise HTTPException(status_code=400, detail="请直接填写照片文件夹路径。")
+
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+    proc = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", **options)
     if proc.returncode != 0:
-        return JSONResponse(content={"path": ""})
-    return JSONResponse(content={"path": proc.stdout.strip().rstrip("/")})
+        # AppleScript returns error -128 when the user cancels.
+        if sys.platform == "darwin" and "(-128)" in proc.stderr:
+            return JSONResponse(content={"path": ""})
+        logger.warning("Folder picker failed: %s", proc.stderr.strip())
+        raise HTTPException(status_code=500, detail="无法打开系统文件夹选择器。")
+    return JSONResponse(content={"path": proc.stdout.rstrip("\r\n")})
 
 
 @app.post("/open-in-finder")
 def open_in_finder(req: PathRequest) -> JSONResponse:
     p = Path(req.path).expanduser().resolve()
-    if not p.exists():
-        raise HTTPException(status_code=404, detail="Path not found")
+    if not p.is_dir():
+        raise HTTPException(status_code=404, detail="文件夹不存在。")
     if sys.platform == "darwin":
-        subprocess.Popen(["open", str(p)])
+        subprocess.Popen(["/usr/bin/open", str(p)])
+    elif sys.platform == "win32":
+        os.startfile(p)
+    else:
+        raise HTTPException(status_code=400, detail="请在文件管理器中打开该路径。")
     return JSONResponse(content={"ok": True})
 
 
@@ -245,7 +274,9 @@ def health() -> JSONResponse:
     payload = {
         "ok": True,
         "service": "BirdCull",
-        "version": "0.3.0",
+        "version": __version__,
+        "deep_supported": DEEP_MODE_SUPPORTED,
+        "folder_picker_supported": sys.platform in ("darwin", "win32"),
         "yolo_ready": DEFAULT_YOLO_MODEL.exists(),
         "keypoint_ready": DEFAULT_KEYPOINT_MODEL.exists(),
         "flight_ready": DEFAULT_FLIGHT_MODEL.exists(),
@@ -258,6 +289,8 @@ def health() -> JSONResponse:
 @app.post("/jobs")
 def create_job(req: JobRequest) -> JSONResponse:
     global _latest_job_id
+    if req.config.mode in ("deep", "full") and not DEEP_MODE_SUPPORTED:
+        raise HTTPException(status_code=400, detail="深度 AI 精评需要 Apple Silicon，请选择标准筛片。")
     job_id = uuid.uuid4().hex[:12]
     job = JobState(job_id=job_id, total=len(req.paths))
     with _jobs_lock:

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+import platform
+import sys
 from pathlib import Path
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
-MODELS_DIR = PROJECT_DIR / "models"
-CACHE_DIR = PROJECT_DIR / "cache"
+DATA_DIR = Path(os.environ.get("BIRDCULL_DATA_DIR", PROJECT_DIR)).expanduser().resolve()
+MODELS_DIR = DATA_DIR / "models"
+CACHE_DIR = DATA_DIR / "cache"
+DEEP_MODE_SUPPORTED = sys.platform == "darwin" and platform.machine() == "arm64"
 HF_CACHE_DIR = CACHE_DIR / "huggingface"
 
 # Keep HuggingFace & Ultralytics caches inside the project directory by default
@@ -18,6 +22,7 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("YOLO_CONFIG_DIR", str(CACHE_DIR / "ultralytics"))
 
 DEFAULT_YOLO_MODEL = MODELS_DIR / "yolo11l-seg.pt"
+YOLO_MODEL_SHA256 = "cabe90049795dfc9a370b7934d6dec7f6b9e44a20e573b0ff81b7e205512c872"
 DEFAULT_KEYPOINT_MODEL = MODELS_DIR / "cub200_keypoint_resnet50_slim.pth"
 DEFAULT_FLIGHT_MODEL = MODELS_DIR / "superFlier_efficientnet.pth"
 DEFAULT_VLM_MODEL = "mlx-community/Qwen2.5-VL-7B-Instruct-4bit"

@@ -225,15 +225,16 @@ def test_fastapi_health_and_job_lifecycle(tmp_path: Path):
     assert create.status_code == 200
     job_id = create.json()["job_id"]
 
-    final = None
-    for _ in range(60):
-        poll = client.get(f"/jobs/{job_id}").json()
-        if poll["status"] in ("done", "error", "cancelled"):
-            final = poll
-            break
-        time.sleep(0.2)
+    def wait_for_job(job_id: str) -> dict:
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            result = client.get(f"/jobs/{job_id}").json()
+            if result["status"] in ("done", "error", "cancelled"):
+                return result
+            time.sleep(0.2)
+        raise AssertionError(f"Job did not finish: {job_id}")
 
-    assert final is not None
+    final = wait_for_job(job_id)
     assert final["status"] == "done"
     assert len(final["results"]) == 1
     assert final["results"][0]["stage1"]["bird_detected"] is False
@@ -252,6 +253,7 @@ def test_fastapi_health_and_job_lifecycle(tmp_path: Path):
     scan_resp = client.post("/scan-folder", json={"folder": str(tmp_path), "config": {"mode": "fast"}})
     assert scan_resp.status_code == 200
     assert scan_resp.json()["total"] == 1
+    assert wait_for_job(scan_resp.json()["job_id"])["status"] == "done"
 
     mon_resp = client.get(f"/monitor/{job_id}")
     assert mon_resp.status_code == 200

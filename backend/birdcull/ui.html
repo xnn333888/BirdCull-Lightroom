@@ -226,7 +226,10 @@
       try {
         const res = await fetch('/health');
         const data = await res.json();
-        $('healthText').textContent = `本地引擎正常 · YOLO:${data.yolo_ready ? '就绪' : '未就绪'} · 鸟眼关键点:${data.keypoint_ready ? '就绪' : '降级'} · 100% 离线`;
+        $('healthText').textContent = `本地引擎正常 · YOLO:${data.yolo_ready ? '就绪' : '未就绪'} · 鸟眼关键点:${data.keypoint_ready ? '就绪' : '降级'} · 飞版模型:${data.flight_ready ? '就绪' : '降级'}`;
+        $('modeSelect').querySelector('[value="deep"]').disabled = !data.deep_supported;
+        $('pickFolderBtn').hidden = !data.folder_picker_supported;
+        $('openFinderBtn').hidden = !data.folder_picker_supported;
       } catch (e) {
         $('healthText').textContent = '无法连接本地服务';
       }
@@ -236,6 +239,7 @@
       $('pickFolderBtn').disabled = true;
       try {
         const res = await fetch('/pick-folder', { method: 'POST' });
+        if (!res.ok) throw new Error('Folder picker failed');
         const data = await res.json();
         if (data.path) $('folderPath').value = data.path;
       } catch (e) {
@@ -256,7 +260,7 @@
     });
 
     $('modeSelect').addEventListener('change', () => {
-      $('vlmSelect').disabled = $('modeSelect').value !== 'full';
+      $('vlmSelect').disabled = $('modeSelect').value !== 'deep';
     });
 
     $('filterBar').addEventListener('click', (e) => {
@@ -271,8 +275,8 @@
       if (f === 'all') return true;
       if (f === 'pick') return r.pick_status === 1;
       if (f === 'star4') return r.rating >= 4;
-      if (f === 'front') return r.stage2 && (r.stage2.head_angle === '正面直视' || r.stage2.head_angle === '回眸');
-      if (f === 'flight') return r.stage2 && r.stage2.pose === '飞版展翅';
+      if (f === 'front') return ['正面直视', '回眸'].includes(r.stage2?.evaluated ? r.stage2.head_angle : r.stage1?.head_angle_fast);
+      if (f === 'flight') return r.stage2?.pose === '飞版展翅' || r.stage1?.is_flying;
       if (f === 'rej') return r.pick_status === -1;
       return true;
     }
@@ -319,8 +323,8 @@
               </div>
               <div class="meta-line">
                 <span class="chip">锐度 ${Math.round(s1.head_sharpness || 0)} (${s1.sharpness_tier || '-'})</span>
-                <span class="chip">${s2.head_angle || '未评估'}</span>
-                <span class="chip">${s2.pose || '-'}</span>
+                <span class="chip">${s2.evaluated ? s2.head_angle : (s1.head_angle_fast || '未评估')}</span>
+                <span class="chip">${s2.evaluated ? s2.pose : (s1.is_flying ? '飞版展翅' : '-')}</span>
                 <span class="chip">连拍 ${r.burst_id || '-'} #${r.burst_rank || 1}/${r.burst_size || 1}</span>
               </div>
               <div class="summary">${r.decision_reason || r.summary || r.error || ''}</div>
