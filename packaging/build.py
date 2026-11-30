@@ -64,11 +64,29 @@ def verify_offline(payload: Path, python: Path, scratch: Path) -> None:
     data = scratch / "offline-test"
     env = {**os.environ, "BIRDCULL_DATA_DIR": str(data), "HF_HUB_OFFLINE": "1"}
     blocked = """
-import runpy, socket, sys
-def deny(*args, **kwargs):
-    raise OSError("Outbound network disabled for offline installer test")
-socket.socket.connect = deny
-socket.getaddrinfo = deny
+import ipaddress, runpy, sys
+
+def check_network(event, args):
+    if event == "socket.connect":
+        address = args[1]
+        if not isinstance(address, tuple):
+            return
+        host = address[0]
+    elif event == "socket.getaddrinfo":
+        host = args[0]
+        if host in (None, "localhost"):
+            return
+    else:
+        return
+
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return
+    except ValueError:
+        pass
+    raise OSError("External network disabled for offline installer test")
+
+sys.addaudithook(check_network)
 script = sys.argv.pop(1)
 runpy.run_path(script, run_name="__main__")
 """
