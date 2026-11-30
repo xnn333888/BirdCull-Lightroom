@@ -32,13 +32,13 @@
 
 | 平台 | 安装入口 | 启动入口 |
 | --- | --- | --- |
-| macOS 15+ · Apple Silicon | 打开 `macos-arm64-offline.dmg`，双击「Install BirdCull」 | Finder → 前往 → 个人 → 应用程序 → BirdCull |
-| macOS 15+ · Intel | 打开 `macos-x64-offline.dmg`，双击「Install BirdCull」 | Finder → 前往 → 个人 → 应用程序 → BirdCull |
-| Windows 10/11 · x64 | 双击 `windows-x64-offline-setup.exe` | 开始菜单 → BirdCull |
+| macOS 15+ · Apple Silicon | 打开 `macos-arm64-offline.dmg`，将「BirdCull.app」拖入「应用程序」 | 访达 → 应用程序 → BirdCull（首次打开自动装插件并启动） |
+| macOS 15+ · Intel | 打开 `macos-x64-offline.dmg`，将「BirdCull.app」拖入「应用程序」 | 访达 → 应用程序 → BirdCull（首次打开自动装插件并启动） |
+| Windows 10/11 · x64 | 解压 `windows-x64-offline.zip`（含 `setup.exe` 与图文 PDF 说明），运行 `setup.exe` | 开始菜单 → BirdCull（及「BirdCull 使用说明（图文）」） |
 
-预览安装包没有受信任的开发者签名。
+预览安装包暂无受信任的开发者签名（macOS 首次打开请前往「系统设置 → 隐私与安全性 → 仍要打开」；Windows SmartScreen 请点击「更多信息 → 仍要运行」）。
 
-装好后重启 **Lightroom Classic**，在图库选中照片，打开 **图库 → 增效工具额外功能 → 鸟类智能筛片 (BirdCull)…**。如果菜单没有显示，可在 **文件 → 增效工具管理器 → 添加** 中选择安装目录下的 `BirdCull.lrplugin`。
+装好后重启 **Lightroom Classic**，在图库选中照片，打开 **文件 → 增效工具额外信息 → 鸟类智能筛片 (BirdCull)…**（或 **图库 → 增效工具额外功能**）。如果菜单没有自动显示，可按 [Windows安装与Lightroom插件加载图解.pdf](docs/Windows安装与Lightroom插件加载图解.pdf) 在 **文件 → 增效工具管理器 → 添加** 中手动选择插件目录下的 `BirdCull.lrplugin`。
 
 - macOS 插件目录为 `~/Library/Application Support/Adobe/Lightroom/Modules`，安装日志在 `~/Library/Application Support/BirdCull/logs`。
 - Windows 插件目录为 `%APPDATA%\Adobe\Lightroom\Modules`，安装日志在 `%LOCALAPPDATA%\BirdCull\logs`。若旧版 BirdCull 正在运行，先退出旧版再安装。

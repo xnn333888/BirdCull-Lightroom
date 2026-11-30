@@ -1,25 +1,38 @@
-"""Build a native BirdCull installer with Python, dependencies and standard models."""
+"""Build native offline BirdCull packages with Python, dependencies, models, and guides."""
 from __future__ import annotations
 
 import hashlib
 import os
 import platform
+import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-INSTALLER_APP = """on run
-    set installerPath to (POSIX path of (path to me)) & "Contents/Resources/installer/Install.command"
-    display dialog "安装 BirdCull 和 Lightroom Classic 插件？" buttons {"取消", "安装"} default button "安装" cancel button "取消" with title "BirdCull 安装"
+MACOS_BUNDLE_ID = "com.birdcull.app"
+WINDOWS_GUIDE_PDF_SRC = ROOT / "docs" / "Windows安装与Lightroom插件加载图解.pdf"
+WINDOWS_GUIDE_PDF_NAME = "Windows安装与Lightroom插件加载图解.pdf"
+WINDOWS_GUIDE_TXT_SRC = ROOT / "packaging" / "windows" / "安装与使用说明.txt"
+WINDOWS_GUIDE_TXT_NAME = "安装与使用说明.txt"
+MACOS_GUIDE_TXT_SRC = ROOT / "packaging" / "macos" / "macOS安装说明.txt"
+
+MACOS_APP_SCRIPT = """on run
+    set appPath to POSIX path of (path to me)
+    set launcherPath to appPath & "Contents/Resources/launcher/LaunchBirdCull.sh"
+    set cmd to "/bin/bash " & quoted form of launcherPath & " " & quoted form of appPath
     try
-        do shell script "/bin/bash " & quoted form of installerPath
-        display dialog "安装完成。请重启 Lightroom Classic 以加载 BirdCull 插件。" buttons {"完成"} default button "完成" with title "BirdCull"
+        set outText to do shell script cmd
+        if outText contains "BIRDCULL_FIRST_SETUP=1" then
+            display dialog "BirdCull 初始化完成，已安装 Lightroom Classic 插件并启动本地服务。请重启 Lightroom Classic 后在「图库 → 增效工具额外功能」中打开 BirdCull。" buttons {"好的"} default button "好的" with title "BirdCull"
+        end if
     on error messageText
-        display alert "BirdCull 安装失败" message messageText as critical
+        display alert "BirdCull 启动失败" message messageText as critical
     end try
 end run
 """
@@ -60,7 +73,7 @@ def build_runtime(payload: Path, scratch: Path, macos: bool, intel: bool) -> Pat
     return python
 
 
-def verify_offline(payload: Path, python: Path, scratch: Path) -> None:
+def verify_offline(payload: Path, python: Path, scratch: Path, *, in_place: bool = False) -> None:
     data = scratch / "offline-test"
     env = {**os.environ, "BIRDCULL_DATA_DIR": str(data), "HF_HUB_OFFLINE": "1"}
     blocked = """
@@ -90,13 +103,89 @@ sys.addaudithook(check_network)
 script = sys.argv.pop(1)
 runpy.run_path(script, run_name="__main__")
 """
-    output = subprocess.check_output(
-        [python, "-I", "-c", blocked, payload / "offline_payload.py"], env=env, encoding="utf-8",
-    ).strip()
+    cmd = [python, "-I", "-c", blocked, payload / "offline_payload.py"]
+    if in_place:
+        cmd.append("--in-place-runtime")
+    output = subprocess.check_output(cmd, env=env, encoding="utf-8").strip()
     try:
         subprocess.run([output, "-I", "-c", blocked, ROOT / "packaging" / "smoke.py"], env=env, check=True)
     finally:
         shutil.rmtree(data)
+
+
+def _is_macho_file(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as fh:
+            magic = fh.read(4)
+    except OSError:
+        return False
+    return magic in (
+        b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+    )
+
+
+def _sign_macos_app(app: Path) -> None:
+    identity = os.environ.get("MACOS_SIGN_IDENTITY", "-").strip() or "-"
+    if identity == "-":
+        # Keep python-build-standalone's existing ad-hoc Mach-O signatures intact
+        # and sign the outer BirdCull.app bundle cleanly.
+        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+        subprocess.run(["codesign", "--verify", "--verbose=2", str(app)], check=True)
+        return
+
+    # Developer ID signing: sign all nested Mach-O binaries inside-out first.
+    macho_files = [
+        p for p in app.rglob("*")
+        if _is_macho_file(p) and p != app / "Contents" / "MacOS" / "applet"
+    ]
+    macho_files.sort(key=lambda p: len(p.parts), reverse=True)
+    for binary in macho_files:
+        subprocess.run(
+            ["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, str(binary)],
+            check=True,
+        )
+    subprocess.run(
+        ["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, str(app)],
+        check=True,
+    )
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)], check=True)
+
+
+def _maybe_notarize_dmg(image: Path) -> None:
+    if os.environ.get("MACOS_NOTARIZE", "").strip() != "1":
+        return
+    apple_id = os.environ["APPLE_ID"]
+    apple_password = os.environ["APPLE_APP_PASSWORD"]
+    team_id = os.environ["APPLE_TEAM_ID"]
+    subprocess.run(
+        [
+            "xcrun", "notarytool", "submit", str(image),
+            "--apple-id", apple_id,
+            "--password", apple_password,
+            "--team-id", team_id,
+            "--wait",
+        ],
+        check=True,
+    )
+    subprocess.run(["xcrun", "stapler", "staple", str(image)], check=True)
+
+
+def _write_windows_readme_crlf(src: Path, dst: Path) -> None:
+    text = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
+    dst.write_text(text, encoding="utf-8-sig")
+
+
+def create_windows_zip(setup_exe: Path, zip_path: Path, folder_name: str, guide_pdf: Path, guide_txt: Path) -> Path:
+    """Wrap Windows setup.exe and user guides in a clean top-level folder inside a .zip."""
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.write(setup_exe, arcname=f"{folder_name}/{setup_exe.name}")
+        zf.write(guide_pdf, arcname=f"{folder_name}/{WINDOWS_GUIDE_PDF_NAME}")
+        zf.write(guide_txt, arcname=f"{folder_name}/{WINDOWS_GUIDE_TXT_NAME}")
+    return zip_path
 
 
 def main() -> None:
@@ -134,28 +223,65 @@ def main() -> None:
     )
     subprocess.run([sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", payload], cwd=ROOT, check=True)
     python = build_runtime(payload, scratch, macos, macos and arch == "x64")
-    verify_offline(payload, python, scratch)
+    verify_offline(payload, python, scratch, in_place=macos)
 
     if macos:
         volume = scratch / "volume"
         volume.mkdir()
-        app = volume / "Install BirdCull.app"
-        subprocess.run(["osacompile", "-o", app, "-e", INSTALLER_APP], check=True)
-        stage.rename(app / "Contents" / "Resources" / "installer")
-        subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+        app = volume / "BirdCull.app"
+        subprocess.run(["osacompile", "-o", str(app), "-e", MACOS_APP_SCRIPT], check=True)
+
+        info_plist_path = app / "Contents" / "Info.plist"
+        with info_plist_path.open("rb") as fh:
+            info_plist = plistlib.load(fh)
+        info_plist.update({
+            "CFBundleIdentifier": MACOS_BUNDLE_ID,
+            "CFBundleName": "BirdCull",
+            "CFBundleDisplayName": "BirdCull",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
+            "LSMinimumSystemVersion": "15.0",
+        })
+        with info_plist_path.open("wb") as fh:
+            plistlib.dump(info_plist, fh)
+
+        resources = app / "Contents" / "Resources"
+        payload.rename(resources / "payload")
+        launcher_dir = resources / "launcher"
+        launcher_dir.mkdir(parents=True, exist_ok=True)
+        for script_name in ("LaunchBirdCull.sh", "OpenBirdCull"):
+            dst_script = launcher_dir / script_name
+            shutil.copy2(stage / script_name, dst_script)
+            dst_script.chmod(dst_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        for license_name in ("LICENSE", "GPL-3.0.txt", "ThirdPartyModels.txt"):
+            shutil.copy2(stage / license_name, resources / license_name)
+
+        _sign_macos_app(app)
+        (volume / "Applications").symlink_to("/Applications")
+        shutil.copy2(MACOS_GUIDE_TXT_SRC, volume / "macOS安装说明.txt")
+
         image = dist / f"{name}.dmg"
         subprocess.run(
             ["hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "BirdCull",
-             "-srcfolder", volume, image],
+             "-srcfolder", str(volume), str(image)],
             check=True,
         )
-        subprocess.run(["hdiutil", "verify", image], check=True)
+        subprocess.run(["hdiutil", "verify", str(image)], check=True)
+        _maybe_notarize_dmg(image)
     else:
-        image = dist / f"{name}-setup.exe"
+        guide_pdf_stage = stage / "Windows-Lightroom-Guide.pdf"
+        guide_txt_stage = stage / "README-Windows.txt"
+        shutil.copy2(WINDOWS_GUIDE_PDF_SRC, guide_pdf_stage)
+        _write_windows_readme_crlf(WINDOWS_GUIDE_TXT_SRC, guide_txt_stage)
+
+        setup_exe = scratch / f"{name}-setup.exe"
         subprocess.run(
-            ["makensis", f"/DBirdCullVersion={VERSION}", f"/DOutputFile={image}", stage / "BirdCull.nsi"],
+            ["makensis", f"/DBirdCullVersion={VERSION}", f"/DOutputFile={setup_exe}", str(stage / "BirdCull.nsi")],
             check=True,
         )
+        image = dist / f"{name}.zip"
+        create_windows_zip(setup_exe, image, name, guide_pdf_stage, guide_txt_stage)
+
     with image.open("rb") as asset:
         digest = hashlib.file_digest(asset, "sha256").hexdigest()
     image.with_suffix(image.suffix + ".sha256").write_text(f"{digest}  {image.name}\n", encoding="ascii")

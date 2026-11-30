@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 RequestExecutionLevel user
 !include "LogicLib.nsh"
 !include "WinVer.nsh"
@@ -34,6 +34,8 @@ Section "BirdCull and Lightroom Classic plug-in"
     File "LICENSE"
     File "ThirdPartyModels.txt"
     File "GPL-3.0.txt"
+    File "/oname=安装与使用说明.txt" "README-Windows.txt"
+    File "/oname=Windows安装与Lightroom插件加载图解.pdf" "Windows-Lightroom-Guide.pdf"
     InitPluginsDir
     SetOutPath "$PLUGINSDIR\installer"
     File "Install.ps1"
@@ -52,6 +54,7 @@ Section "BirdCull and Lightroom Classic plug-in"
     ${EndIf}
 
     CreateShortCut "$SMPROGRAMS\BirdCull.lnk" "${PowerShell}" '${LaunchArgs}'
+    CreateShortCut "$SMPROGRAMS\BirdCull 使用说明（图文）.lnk" "$INSTDIR\Windows安装与Lightroom插件加载图解.pdf"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "${UninstallKey}" "DisplayName" "BirdCull"
     WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${BirdCullVersion}"
@@ -69,11 +72,14 @@ FunctionEnd
 
 Section "Uninstall"
     Delete "$SMPROGRAMS\BirdCull.lnk"
+    Delete "$SMPROGRAMS\BirdCull 使用说明（图文）.lnk"
     Delete "$SMSTARTUP\BirdCull.lnk"
     DeleteRegKey HKCU "${UninstallKey}"
     Delete "$INSTDIR\Install.ps1"
     Delete "$INSTDIR\OpenBirdCull.ps1"
     Delete "$INSTDIR\README.md"
+    Delete "$INSTDIR\安装与使用说明.txt"
+    Delete "$INSTDIR\Windows安装与Lightroom插件加载图解.pdf"
     Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\ThirdPartyModels.txt"
     Delete "$INSTDIR\GPL-3.0.txt"

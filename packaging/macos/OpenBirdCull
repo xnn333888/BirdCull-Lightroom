@@ -2,24 +2,66 @@
 set -euo pipefail
 
 data_dir="$HOME/Library/Application Support/BirdCull"
+mkdir -p "$data_dir/logs"
 job="gui/$(id -u)/com.birdcull.server"
 url="http://127.0.0.1:8765/"
 check_only="${1:-}"
+pid_file="$data_dir/server.pid"
+
 if [[ -f "$data_dir/runtime-path" ]]; then
     IFS= read -r python < "$data_dir/runtime-path"
 else
     python="$data_dir/runtime/bin/python"
 fi
 
+if [[ ! -x "$python" ]]; then
+    echo "找不到 BirdCull Python 运行环境（$python）。请从「应用程序」重新打开 BirdCull.app。" >&2
+    exit 1
+fi
+
 health() {
     curl -fsS --noproxy "*" --max-time 2 "${url}health" 2>/dev/null |
-        "$python" -c 'import json, sys; from birdcull import __version__; h = json.load(sys.stdin); sys.exit(not (h.get("service") == "BirdCull" and h.get("version") == __version__ and h.get("yolo_ready")))' 2>/dev/null
+        "$python" -I -c 'import json, sys; from birdcull import __version__; h = json.load(sys.stdin); sys.exit(not (h.get("service") == "BirdCull" and h.get("version") == __version__ and h.get("yolo_ready")))' 2>/dev/null
+}
+
+start_direct_fallback() {
+    if [[ -f "$pid_file" ]]; then
+        old_pid="$(cat "$pid_file" 2>/dev/null || true)"
+        if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    "$python" -I - "$python" "$data_dir" "$pid_file" <<'PY'
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+python_bin, data_dir, pid_file = sys.argv[1:]
+logs = Path(data_dir) / "logs"
+logs.mkdir(parents=True, exist_ok=True)
+env = {**os.environ, "BIRDCULL_DATA_DIR": data_dir}
+with open(logs / "server.out.log", "ab") as out_f, open(logs / "server.err.log", "ab") as err_f:
+    proc = subprocess.Popen(
+        [python_bin, "-I", "-m", "birdcull.cli", "serve"],
+        cwd=data_dir,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=out_f,
+        stderr=err_f,
+        start_new_session=True,
+        close_fds=True,
+    )
+Path(pid_file).write_text(f"{proc.pid}\n", encoding="utf-8")
+PY
 }
 
 if ! health; then
-    # kickstart without -k preserves a service that is already warming up.
+    # First try the standard macOS LaunchAgent.
     launchctl kickstart "$job" 2>/dev/null || true
 fi
+
+direct_started=0
 for ((attempt = 0; attempt < 60; attempt++)); do
     if health; then
         if [[ "$check_only" != --check-only ]]; then
@@ -27,7 +69,14 @@ for ((attempt = 0; attempt < 60; attempt++)); do
         fi
         exit 0
     fi
+    # If LaunchAgent has not brought the service up after 8 seconds (e.g. background
+    # launchd restriction on an unnotarized app), launch directly from this approved session.
+    if [[ "$attempt" -eq 8 && "$direct_started" -eq 0 ]]; then
+        start_direct_fallback
+        direct_started=1
+    fi
     sleep 1
 done
+
 echo "BirdCull 未能启动，请关闭占用 8765 端口的程序并检查 $data_dir/logs/server.err.log" >&2
 exit 1

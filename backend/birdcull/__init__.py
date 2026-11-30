@@ -5,4 +5,4 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     __version__ = version("birdcull")
 except PackageNotFoundError:
-    __version__ = "0.5.0rc3"
+    __version__ = "0.5.0rc4"
