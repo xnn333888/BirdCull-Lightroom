@@ -10,15 +10,15 @@
 
 ---
 
-## 立即下载（v0.5.0rc5 完整离线版）
+## 立即下载（[v0.5.0rc5](https://github.com/xnn333888/BirdCull-Lightroom/releases/tag/v0.5.0rc5) 完整离线版）
+
+👉 **GitHub Releases 发布页（查看全部版本、更新日志与校验文件）**：https://github.com/xnn333888/BirdCull-Lightroom/releases
 
 | 平台 | 直接下载 | 说明 |
 | --- | --- | --- |
 | **macOS（M 系列芯片）** | [下载 macOS arm64 离线包 (.dmg)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc5/BirdCull-0.5.0rc5-macos-arm64-offline.dmg) | 适用于 M1 / M2 / M3 / M4，支持深度 AI 精评 |
 | **macOS（Intel 芯片）** | [下载 macOS x64 离线包 (.dmg)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc5/BirdCull-0.5.0rc5-macos-x64-offline.dmg) | 适用于 Intel Mac |
 | **Windows 10/11（64 位）** | [下载 Windows x64 离线解压包 (.zip)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc5/BirdCull-0.5.0rc5-windows-x64-offline.zip) | 内含 `setup.exe` + 3 页图文加载说明 PDF |
-
-查看历史版本与 SHA-256 校验文件：[GitHub Releases](https://github.com/xnn333888/BirdCull-Lightroom/releases)
 
 ---
 
