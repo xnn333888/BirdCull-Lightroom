@@ -1,0 +1,260 @@
+"""Unit & integration tests for BirdCull core modules."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from birdcull.burst_grouper import BurstItem, group_bursts
+from birdcull.config import CullConfig, PhotoCullResult, Stage1Result, Stage2Result
+from birdcull.image_io import compute_dhash, hamming_distance, load_photo
+from birdcull.scorer import finalize_batch_rankings
+from birdcull.stage1_detector import (
+    classify_head_angle_fast,
+    compute_background_cleanliness,
+    compute_framing_score,
+    compute_tenengrad_sharpness,
+    iso_sharpness_factor,
+    size_compensation,
+)
+from birdcull.stage2_vlm import parse_vlm_json
+from birdcull.xmp_writer import NS, write_xmp_sidecar
+
+
+def test_sharpness_blur_vs_sharp():
+    # Sharp high-frequency checkerboard vs blurred version
+    grid = np.zeros((320, 320, 3), dtype=np.uint8)
+    grid[::8, :] = 255
+    grid[:, ::8] = 255
+    blurred = cv2.GaussianBlur(grid, (15, 15), 5.0)
+
+    s_sharp = compute_tenengrad_sharpness(grid)
+    s_blur = compute_tenengrad_sharpness(blurred)
+    assert s_sharp > s_blur + 150.0
+
+
+def test_fast_head_angle_and_background_cleanliness():
+    assert classify_head_angle_fast(0.85, 0.72, 0.90, (0.4, 0.3), (0.6, 0.3), (0.5, 0.4)) == "正面直视"
+    assert classify_head_angle_fast(0.95, 0.02, 0.85, (0.4, 0.3), (0.6, 0.3), (0.7, 0.4)) == "侧脸有眼神"
+    assert classify_head_angle_fast(0.05, 0.08, 0.10, (0.4, 0.3), (0.6, 0.3), (0.5, 0.4)) == "背影或无眼"
+
+    # Smooth sky background vs cluttered vertical reed background
+    clean = np.full((400, 600, 3), (120, 160, 210), dtype=np.uint8)
+    messy = clean.copy()
+    messy[:, ::6, :] = 40
+    bbox = (220, 140, 380, 260)
+    bg_clean = compute_background_cleanliness(clean, bbox)
+    bg_messy = compute_background_cleanliness(messy, bbox)
+    assert bg_clean > bg_messy + 3.0
+    assert compute_framing_score(600, 400, bbox, 0.08) > compute_framing_score(600, 400, (10, 10, 40, 30), 0.0025)
+
+
+def test_iso_and_size_compensation():
+    assert iso_sharpness_factor(400) == 1.0
+    assert iso_sharpness_factor(800) == 1.0
+    assert abs(iso_sharpness_factor(1600) - 0.95) < 1e-6
+    assert abs(iso_sharpness_factor(3200) - 0.90) < 1e-6
+    assert iso_sharpness_factor(1000000) == 0.5
+
+    assert size_compensation(500.0, 350) == 500.0
+    assert size_compensation(500.0, 100) < 500.0
+
+
+def test_burst_grouping():
+    items = [
+        BurstItem(index=0, path="a.jpg", timestamp=1000.0, camera_key="Sony|A1", dhash=0b11110000),
+        BurstItem(index=1, path="b.jpg", timestamp=1000.1, camera_key="Sony|A1", dhash=0b11110001),
+        BurstItem(index=2, path="c.jpg", timestamp=1001.5, camera_key="Sony|A1", dhash=0b11110011),
+        # Farther in time -> new burst
+        BurstItem(index=3, path="d.jpg", timestamp=1020.0, camera_key="Sony|A1", dhash=0b11110000),
+    ]
+    groups = group_bursts(items, max_gap_seconds=3.0)
+    assert groups[0][0] == groups[1][0] == groups[2][0]
+    assert groups[0][1] == 3
+    assert groups[3][0] != groups[0][0]
+    assert groups[3][1] == 1
+
+
+def test_vlm_json_parser():
+    raw = """```json
+    {
+      "head_angle": "正面直视",
+      "eye_contact": true,
+      "eye_clarity": "极锐",
+      "pose": "飞版展翅",
+      "composition_score": 8.5,
+      "background_score": 9.0,
+      "aesthetic_score": 8.8,
+      "summary": "正面飞版眼神极锐，背景虚化干净"
+    }
+    ```"""
+    s2 = parse_vlm_json(raw)
+    assert s2.evaluated is True
+    assert s2.head_angle == "正面直视"
+    assert s2.eye_contact is True
+    assert s2.pose == "飞版展翅"
+    assert s2.aesthetic_score == 8.8
+
+    # Observation cross-check: 1 visible eye + beak pointing left overrides front-facing bias
+    biased_raw = '{"beak_direction":"朝左","eyes_visible":1,"head_angle":"正面直视","eye_contact":true,"eye_clarity":"清晰","pose":"停栖","composition_score":7,"background_score":7,"aesthetic_score":7,"summary":"测试"}'
+    s2_fixed = parse_vlm_json(biased_raw)
+    assert s2_fixed.head_angle == "侧脸有眼神"
+
+
+def test_scorer_burst_ranking_and_front_facing_boost():
+    cfg = CullConfig(burst_top_k=1, prefer_front_facing=True)
+    r_front = PhotoCullResult(
+        path="/tmp/1.arw",
+        filename="1.arw",
+        burst_id="B001",
+        burst_size=3,
+        stage1=Stage1Result(
+            bird_detected=True, bird_confidence=0.95, bird_area_ratio=0.08,
+            head_sharpness=620.0, sharpness_tier="眼部极锐", passed_to_vlm=True,
+        ),
+        stage2=Stage2Result(
+            evaluated=True, head_angle="正面直视", eye_contact=True, eye_clarity="极锐",
+            pose="飞版展翅", composition_score=8.5, background_score=8.5, aesthetic_score=8.5,
+            summary="正面飞版极锐",
+        ),
+    )
+    r_back = PhotoCullResult(
+        path="/tmp/2.arw",
+        filename="2.arw",
+        burst_id="B001",
+        burst_size=3,
+        stage1=Stage1Result(
+            bird_detected=True, bird_confidence=0.92, bird_area_ratio=0.08,
+            head_sharpness=610.0, sharpness_tier="眼部极锐", passed_to_vlm=True,
+        ),
+        stage2=Stage2Result(
+            evaluated=True, head_angle="背影或无眼", eye_contact=False, eye_clarity="不可见",
+            pose="停栖", composition_score=6.0, background_score=7.0, aesthetic_score=6.0,
+            summary="背对镜头",
+        ),
+    )
+    r_blur = PhotoCullResult(
+        path="/tmp/3.arw",
+        filename="3.arw",
+        burst_id="B001",
+        burst_size=3,
+        stage1=Stage1Result(
+            bird_detected=True, bird_confidence=0.80, bird_area_ratio=0.08,
+            head_sharpness=120.0, sharpness_tier="模糊", passed_to_vlm=False,
+        ),
+    )
+
+    ranked = finalize_batch_rankings([r_back, r_blur, r_front], cfg)
+    by_name = {r.filename: r for r in ranked}
+    assert by_name["1.arw"].burst_rank == 1
+    assert by_name["1.arw"].pick_status == 1
+    assert by_name["1.arw"].rating == 5
+    assert "鸟类筛片>朝向>正面直视" in by_name["1.arw"].keywords
+    assert "鸟类筛片>连拍>连拍精选" in by_name["1.arw"].keywords
+    assert by_name["3.arw"].pick_status == -1
+    assert by_name["1.arw"].overall_score > by_name["2.arw"].overall_score
+    assert by_name["1.arw"].decision_reason.startswith("留用理由：")
+    assert by_name["3.arw"].decision_reason.startswith("排除理由：")
+
+
+def test_xmp_writer_preserves_existing_edits(tmp_path: Path):
+    img_path = tmp_path / "DSC0001.JPG"
+    Image.fromarray(np.full((64, 64, 3), 120, dtype=np.uint8)).save(img_path)
+
+    # Pre-existing XMP with a Lightroom Develop edit
+    xmp_path = tmp_path / "DSC0001.xmp"
+    xmp_path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+        ' xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">'
+        '<rdf:Description rdf:about="" crs:Exposure2012="+0.50" />'
+        '</rdf:RDF></x:xmpmeta>',
+        encoding="utf-8",
+    )
+
+    res = PhotoCullResult(
+        path=str(img_path),
+        filename=img_path.name,
+        rating=5,
+        pick_status=1,
+        keywords=["鸟类筛片>朝向>正面直视", "鸟类筛片>姿态>飞版展翅"],
+    )
+    written = write_xmp_sidecar(res)
+    assert written == xmp_path
+
+    tree = ET.parse(xmp_path)
+    desc = tree.getroot().find(f".//{{{NS['rdf']}}}Description")
+    assert desc is not None
+    assert desc.attrib.get("{http://ns.adobe.com/camera-raw-settings/1.0/}Exposure2012") == "+0.50"
+    assert desc.attrib.get(f"{{{NS['xmp']}}}Rating") == "5"
+    hier = [el.text for el in desc.findall(f".//{{{NS['lr']}}}hierarchicalSubject//{{{NS['rdf']}}}li")]
+    assert "鸟类筛片|朝向|正面直视" in hier
+
+
+def test_image_loader_and_dhash(tmp_path: Path):
+    p = tmp_path / "sample.jpg"
+    arr = np.random.default_rng(42).integers(0, 255, size=(400, 600, 3), dtype=np.uint8)
+    Image.fromarray(arr).save(p)
+    photo = load_photo(p)
+    assert photo.width == 600 and photo.height == 400
+    assert hamming_distance(photo.dhash, compute_dhash(photo.rgb)) == 0
+
+
+def test_fastapi_health_and_job_lifecycle(tmp_path: Path):
+    import time
+    from fastapi.testclient import TestClient
+    from birdcull.server import app
+
+    img_path = tmp_path / "blank.jpg"
+    Image.fromarray(np.full((256, 256, 3), 180, dtype=np.uint8)).save(img_path)
+
+    client = TestClient(app)
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["ok"] is True
+
+    create = client.post(
+        "/jobs",
+        json={"paths": [str(img_path)], "config": {"mode": "fast", "write_xmp": True}},
+    )
+    assert create.status_code == 200
+    job_id = create.json()["job_id"]
+
+    final = None
+    for _ in range(60):
+        poll = client.get(f"/jobs/{job_id}").json()
+        if poll["status"] in ("done", "error", "cancelled"):
+            final = poll
+            break
+        time.sleep(0.2)
+
+    assert final is not None
+    assert final["status"] == "done"
+    assert len(final["results"]) == 1
+    assert final["results"][0]["stage1"]["bird_detected"] is False
+    assert final["results"][0]["pick_status"] == -1
+    assert (tmp_path / "blank.xmp").exists()
+
+    # Verify local Web UI, thumbnail preview, and folder scan endpoints
+    ui_resp = client.get("/")
+    assert ui_resp.status_code == 200
+    assert "BirdCull 鸟类智能筛片助手" in ui_resp.text
+
+    thumb_resp = client.get("/thumb", params={"path": str(img_path)})
+    assert thumb_resp.status_code == 200
+    assert thumb_resp.headers["content-type"].startswith("image/jpeg")
+
+    scan_resp = client.post("/scan-folder", json={"folder": str(tmp_path), "config": {"mode": "fast"}})
+    assert scan_resp.status_code == 200
+    assert scan_resp.json()["total"] == 1
+
+    mon_resp = client.get(f"/monitor/{job_id}")
+    assert mon_resp.status_code == 200
+    assert job_id in mon_resp.text
+    assert "BirdCull 实时筛片监控" in mon_resp.text
+

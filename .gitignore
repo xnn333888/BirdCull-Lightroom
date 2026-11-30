@@ -1,0 +1,25 @@
+# Python & virtual environment
+.venv/
+.tools/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Downloaded AI weights & local caches (download via scripts/download_models.sh)
+models/
+cache/
+
+# Cloned upstream reference repos
+references/
+
+# Local calibration runs & personal photo previews (never commit user photos)
+runs/
+
+# macOS & editor artifacts
+.DS_Store
+*.log
+.vscode/
+.idea/

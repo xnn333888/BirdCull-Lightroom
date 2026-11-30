@@ -1,0 +1,80 @@
+# BirdCull — 本地 AI 鸟类摄影高速筛片与 Lightroom Classic 原生插件
+
+专为 **Apple Silicon Mac** 设计的纯本地、非破坏性鸟类摄影筛片工具：
+- **实测速度**：M4 Pro 24GB 上扫描 **1,988 张 Nikon Z8 `.NEF` 原片仅需约 3 分钟（~0.093 秒/张）**。
+- **Lightroom Classic 原生体验**：内置 `BirdCull.lrplugin` 插件 + 原生内置实时悬浮监控小窗，逐张滚动展示正在识别的照片及明确的 **留用 / 不留用 / 排除理由**，自动写入星级、留用/排除旗标、中文层级关键词及右侧专属元数据面板。
+- **开机静默自启**：通过 macOS 原生 `LaunchAgent` 后台运行，空闲 15 分钟自动释放大模型显存，平时仅占几十 MB 内存，**装一次之后无需再手动开终端**。
+- **兼容云端版 Lightroom (`Lr`)**：同时内置本地深色摄影风图形助手与命令行模式，支持生成保留原有修图参数的非破坏性 `.xmp` 伴随文件。
+- **100% 本地离线，绝不修改原始 RAW/JPEG 字节。**
+
+---
+
+## 核心技术管线
+
+### 默认模式：标准高速全功能流水线（推荐，~0.1–0.25 秒/张）
+1. **并发非破坏性预览读取**：6 线程滑动窗口预读 + `rawpy` 内嵌 JPEG 提取 + `PIL.draft()` DCT 半分辨率解码 + 多线程 OpenCV。
+2. **YOLO11l-seg 鸟类实例分割**：640px 首扫 + 远拍极小鸟体自动 1024px 补救，按置信度主导防前景虚化芦苇抢框。
+3. **CUB-200 ResNet50 鸟眼/鸟喙关键点（MPS FP16）**：
+   - 计算带 **ROI 尺寸补偿 + 高 ISO 对数折算** 的 Tenengrad 头部锐度（消除远拍小鸟与高感噪点虚高）；
+   - 基于双眼/鸟喙可见度几何快速判定 **`正面直视` / `侧脸有眼神` / `背影或无眼`**。
+4. **SuperFlier EfficientNet-B3**：专门识别 **`飞版展翅` / `停栖`**。
+5. **分割掩码背景干净度与构图评估**：直接测量主体外围背景的梯度杂乱度，区分奶油虚化蓝天与密集芦苇树枝干扰。
+6. **连拍分组与相对优选**：按 EXIF 毫秒时间 + 视觉 dHash 自动对连拍分组，每组默认标出最强 1 张 **PICK 留用**，并为每张照片生成明确的中文 **留用理由 / 不留用理由 / 排除理由**。
+
+### 可选模式：深度 AI 精评（本地 MLX `Qwen2.5-VL-7B-Instruct-4bit`）
+- 仅建议在从几千张筛到最后 **30 张以内决赛片** 时手动切换，由本地视觉大模型同时查看全图与鸟头特写输出细评。
+
+---
+
+## 一键安装（macOS Apple Silicon）
+
+```bash
+git clone https://github.com/xnn333888/BirdCull-Lightroom.git
+cd BirdCull-Lightroom
+
+# 1. 创建隔离的 Python 3.12 环境并安装全部依赖（不污染系统）
+./scripts/install_env.sh
+
+# 2. 下载本地轻量模型（YOLO11l-seg + CUB-200 鸟眼关键点 + SuperFlier 飞版）
+./scripts/download_models.sh none
+# 如需可选的 7B 本地视觉大模型深度精评（约 5.6GB）：
+# ./scripts/download_models.sh 7b
+
+# 3. 挂载 Lightroom Classic 插件 + 注册 macOS 开机后台自启
+./scripts/install_lrc_plugin.sh
+./scripts/install_autostart.sh
+```
+
+重启 **Lightroom Classic** 后，在图库选中一批鸟片，点击 **`图库 > 增效工具额外功能 > 鸟类智能筛片 (BirdCull)...`** 即可开始筛片。
+
+### 云端版 Lightroom (`Lr`) 或文件夹批量预筛
+- 双击 `scripts/打开BirdCull筛片助手.command` 打开本地图形界面，选择文件夹并勾选「自动写入非破坏性 `.xmp`」；
+- 或命令行运行：
+  ```bash
+  .venv/bin/birdcull scan /你的照片目录 --mode standard --xmp --top-k 1
+  ```
+
+### 卸载开机自启
+```bash
+./scripts/uninstall_autostart.sh
+```
+
+---
+
+## 项目结构
+
+- `backend/birdcull/` — Python 高速并发筛片引擎、XMP 非破坏性写入器与本地 FastAPI 服务
+- `plugin/BirdCull.lrplugin/` — Lightroom Classic 原生 Lua 插件（含内置悬浮监控小窗、自定义元数据与中文层级关键词）
+- `scripts/` — 环境安装、模型下载、LrC 插件挂载、macOS 后台自启管理脚本
+- `tests/` — 自动化单元测试与接口生命周期测试
+
+---
+
+## 致谢与开源协议
+
+本项目站在以下优秀开源项目的基础上进行了工程整合与二次开发：
+- **[SuperPicky](https://github.com/jamesphotography/SuperPicky)**（AGPL-3.0）：借鉴了其尺寸补偿与高 ISO 折算的头部锐度公式，并兼容其公开的 `CUB-200` 鸟眼关键点与 `SuperFlier` 飞版模型权重（`jamesphotography/SuperPicky-models`）。
+- **[WildlifeAI](https://github.com/NiyaNagi/WildlifeAI)**（MIT）：参考了其 Lightroom Classic 自定义元数据与层级关键词插件模式。
+- **[Ultralytics YOLO11](https://github.com/ultralytics/ultralytics)** & **[MLX-VLM](https://github.com/Blaizzy/mlx-vlm)**。
+
+为保持与上游 AGPL-3.0 组件的合规兼容，本项目采用 **GNU AGPL-3.0** 协议发布（见 `LICENSE`）。

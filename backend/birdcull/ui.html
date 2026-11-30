@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BirdCull 鸟类智能筛片助手（Lightroom 本地伴侣）</title>
+  <style>
+    :root {
+      --bg: #14161a;
+      --panel: #1d2026;
+      --panel-2: #242830;
+      --border: #2f3542;
+      --text: #eef1f6;
+      --muted: #9aa3b2;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --pick: #22c55e;
+      --rej: #ef4444;
+      --star: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    header h1 { margin: 0; font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+    .badge {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: rgba(59, 130, 246, 0.16); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.35);
+    }
+    .status-pill { font-size: 12px; color: var(--muted); }
+    main { max-width: 1440px; margin: 0 auto; padding: 20px 24px 48px; }
+    .control-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
+    .row:last-child { margin-bottom: 0; }
+    input[type="text"], input[type="number"], select {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type="text"]:focus, select:focus { border-color: var(--accent); }
+    .path-input { flex: 1; min-width: 280px; }
+    button {
+      border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 500;
+      cursor: pointer; transition: background 0.15s, opacity 0.15s;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-secondary:hover:not(:disabled) { background: #2d333e; }
+    .btn-danger { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
+    label.field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+    .progress-wrap {
+      display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);
+    }
+    .progress-wrap.active { display: block; }
+    .bar-bg { width: 100%; height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin: 8px 0; }
+    .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #22c55e); transition: width 0.25s; }
+    .progress-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+    .toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin: 18px 0 14px;
+    }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+    }
+    .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card.pick { border-color: rgba(34, 197, 94, 0.7); }
+    .card.rej { border-color: rgba(239, 68, 68, 0.55); opacity: 0.72; }
+    .thumb-box {
+      position: relative;
+      height: 195px;
+      background: #0d0f12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .thumb-box img { width: 100%; height: 100%; object-fit: contain; }
+    .flag-tag {
+      position: absolute; top: 8px; left: 8px; font-size: 11px; font-weight: 600;
+      padding: 2px 8px; border-radius: 6px;
+    }
+    .flag-pick { background: rgba(34, 197, 94, 0.9); color: #052e16; }
+    .flag-rej { background: rgba(239, 68, 68, 0.9); color: #fff; }
+    .flag-keep { background: rgba(36, 40, 48, 0.85); color: #d1d5db; border: 1px solid var(--border); }
+    .score-tag {
+      position: absolute; top: 8px; right: 8px; font-size: 12px; font-weight: 600;
+      padding: 2px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.72); color: #fff;
+    }
+    .card-body { padding: 10px 12px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 5px; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .fname { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .stars { color: var(--star); letter-spacing: 1px; flex-shrink: 0; }
+    .meta-line { color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; color: #cbd5e1; }
+    .summary { color: #d6dce6; font-size: 12px; }
+    .empty { text-align: center; color: var(--muted); padding: 48px 20px; border: 1px dashed var(--border); border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>BirdCull 鸟类智能筛片助手 <span class="badge">Lightroom 本地伴侣</span></h1>
+    <div id="healthText" class="status-pill">正在检查本地引擎状态...</div>
+  </header>
+
+  <main>
+    <section class="control-card">
+      <div class="row">
+        <input id="folderPath" class="path-input" type="text" placeholder="选择或粘贴照片文件夹路径（例如 ~/Pictures/Birds）" />
+        <button id="pickFolderBtn" class="btn-secondary" type="button">选择文件夹…</button>
+        <button id="openFinderBtn" class="btn-secondary" type="button">访达打开</button>
+      </div>
+
+      <div class="row">
+        <label class="field">模式:
+          <select id="modeSelect">
+            <option value="standard" selected>标准高速筛片（推荐 · 锐度+正脸+飞版+背景虚化+连拍，2000张约5–8分钟）</option>
+            <option value="deep">深度 AI 精评（加跑本地 Qwen2.5-VL-7B，仅建议最后 30 张以内决赛片）</option>
+          </select>
+        </label>
+        <label class="field">VLM:
+          <select id="vlmSelect">
+            <option value="mlx-community/Qwen2.5-VL-7B-Instruct-4bit" selected>Qwen2.5-VL-7B-4bit（更准）</option>
+            <option value="mlx-community/Qwen2.5-VL-3B-Instruct-4bit">Qwen2.5-VL-3B-4bit（更快）</option>
+          </select>
+        </label>
+        <label class="field">连拍间隔(秒):
+          <input id="burstGap" type="number" step="0.5" min="0" max="30" value="3.0" style="width:72px" />
+        </label>
+        <label class="field">每组精选张数:
+          <input id="burstTopK" type="number" min="1" max="10" value="1" style="width:60px" />
+        </label>
+      </div>
+
+      <div class="row" style="justify-content: space-between;">
+        <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:center;">
+          <label class="check"><input id="writeXmp" type="checkbox" checked /> 自动写入非破坏性 .xmp（不改原片，Lightroom 本地模式直接生效）</label>
+          <label class="check"><input id="preferFront" type="checkbox" checked /> 优先加权正面直视</label>
+          <label class="check"><input id="recursive" type="checkbox" /> 包含子文件夹</label>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="cancelBtn" class="btn-danger" type="button" style="display:none;">取消任务</button>
+          <button id="startBtn" class="btn-primary" type="button">开始筛片</button>
+        </div>
+      </div>
+
+      <div id="progressWrap" class="progress-wrap">
+        <div class="progress-meta">
+          <span id="progressMsg">准备中...</span>
+          <span id="progressPct">0 / 0</span>
+        </div>
+        <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <div class="filters" id="filterBar">
+        <button class="pill active" data-filter="all">全部 (0)</button>
+        <button class="pill" data-filter="pick">精选 PICK (0)</button>
+        <button class="pill" data-filter="star4">4–5 星 (0)</button>
+        <button class="pill" data-filter="front">正面/回眸 (0)</button>
+        <button class="pill" data-filter="flight">飞版展翅 (0)</button>
+        <button class="pill" data-filter="rej">模糊/排除 (0)</button>
+      </div>
+      <div id="summaryHint" class="status-pill">筛片完成后，打开 Lightroom → 左侧「本地」查看该文件夹即可看到星级与中文关键词。</div>
+    </div>
+
+    <div id="gallery" class="grid">
+      <div class="empty" style="grid-column: 1 / -1;">
+        点击上方「选择文件夹…」选中存放 RAW/JPG 鸟片的目录，然后点击「开始筛片」。
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let currentJobId = null;
+    let pollTimer = null;
+    let allResults = [];
+    let activeFilter = 'all';
+
+    const $ = (id) => document.getElementById(id);
+
+    async function checkHealth() {
+      try {
+        const res = await fetch('/health');
+        const data = await res.json();
+        $('healthText').textContent = `本地引擎正常 · YOLO:${data.yolo_ready ? '就绪' : '未就绪'} · 鸟眼关键点:${data.keypoint_ready ? '就绪' : '降级'} · 100% 离线`;
+      } catch (e) {
+        $('healthText').textContent = '无法连接本地服务';
+      }
+    }
+
+    $('pickFolderBtn').addEventListener('click', async () => {
+      $('pickFolderBtn').disabled = true;
+      try {
+        const res = await fetch('/pick-folder', { method: 'POST' });
+        const data = await res.json();
+        if (data.path) $('folderPath').value = data.path;
+      } catch (e) {
+        alert('打开系统文件夹选择器失败，请直接粘贴文件夹路径。');
+      } finally {
+        $('pickFolderBtn').disabled = false;
+      }
+    });
+
+    $('openFinderBtn').addEventListener('click', async () => {
+      const p = $('folderPath').value.trim();
+      if (!p) return alert('请先填写文件夹路径');
+      await fetch('/open-in-finder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: p }),
+      });
+    });
+
+    $('modeSelect').addEventListener('change', () => {
+      $('vlmSelect').disabled = $('modeSelect').value !== 'full';
+    });
+
+    $('filterBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.pill');
+      if (!btn) return;
+      activeFilter = btn.dataset.filter;
+      document.querySelectorAll('.pill').forEach((b) => b.classList.toggle('active', b === btn));
+      renderGallery();
+    });
+
+    function matchFilter(r, f) {
+      if (f === 'all') return true;
+      if (f === 'pick') return r.pick_status === 1;
+      if (f === 'star4') return r.rating >= 4;
+      if (f === 'front') return r.stage2 && (r.stage2.head_angle === '正面直视' || r.stage2.head_angle === '回眸');
+      if (f === 'flight') return r.stage2 && r.stage2.pose === '飞版展翅';
+      if (f === 'rej') return r.pick_status === -1;
+      return true;
+    }
+
+    function updateFilterCounts() {
+      document.querySelectorAll('.pill').forEach((btn) => {
+        const f = btn.dataset.filter;
+        const count = allResults.filter((r) => matchFilter(r, f)).length;
+        const label = btn.textContent.replace(/\s*\(\d+\)$/, '');
+        btn.textContent = `${label} (${count})`;
+      });
+    }
+
+    function renderGallery() {
+      const container = $('gallery');
+      const filtered = allResults
+        .filter((r) => matchFilter(r, activeFilter))
+        .sort((a, b) => (b.overall_score - a.overall_score) || ((b.stage1?.head_sharpness || 0) - (a.stage1?.head_sharpness || 0)));
+
+      if (!filtered.length) {
+        container.innerHTML = '<div class="empty" style="grid-column: 1 / -1;">当前筛选条件下暂无照片。</div>';
+        return;
+      }
+
+      container.innerHTML = filtered.map((r) => {
+        const cls = r.pick_status === 1 ? 'pick' : (r.pick_status === -1 ? 'rej' : '');
+        const flagCls = r.pick_status === 1 ? 'flag-pick' : (r.pick_status === -1 ? 'flag-rej' : 'flag-keep');
+        const flagTxt = r.pick_status === 1 ? 'PICK 精选' : (r.pick_status === -1 ? 'REJECT 排除' : '次优保留');
+        const stars = '★'.repeat(r.rating || 0) + '☆'.repeat(Math.max(0, 5 - (r.rating || 0)));
+        const s1 = r.stage1 || {};
+        const s2 = r.stage2 || {};
+        const thumbUrl = `/thumb?path=${encodeURIComponent(r.path)}`;
+        return `
+          <div class="card ${cls}">
+            <div class="thumb-box">
+              <img loading="lazy" src="${thumbUrl}" alt="${r.filename}" />
+              <span class="flag-tag ${flagCls}">${flagTxt}</span>
+              <span class="score-tag">${(r.overall_score || 0).toFixed(1)}</span>
+            </div>
+            <div class="card-body">
+              <div class="card-top">
+                <span class="fname" title="${r.path}">${r.filename}</span>
+                <span class="stars">${stars}</span>
+              </div>
+              <div class="meta-line">
+                <span class="chip">锐度 ${Math.round(s1.head_sharpness || 0)} (${s1.sharpness_tier || '-'})</span>
+                <span class="chip">${s2.head_angle || '未评估'}</span>
+                <span class="chip">${s2.pose || '-'}</span>
+                <span class="chip">连拍 ${r.burst_id || '-'} #${r.burst_rank || 1}/${r.burst_size || 1}</span>
+              </div>
+              <div class="summary">${r.decision_reason || r.summary || r.error || ''}</div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    $('startBtn').addEventListener('click', async () => {
+      const folder = $('folderPath').value.trim();
+      if (!folder) return alert('请先选择或输入照片文件夹路径');
+
+      $('startBtn').disabled = true;
+      $('cancelBtn').style.display = 'inline-block';
+      $('progressWrap').classList.add('active');
+      $('progressMsg').textContent = '正在扫描文件夹...';
+      $('barFill').style.width = '0%';
+
+      try {
+        const res = await fetch('/scan-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folder,
+            recursive: $('recursive').checked,
+            config: {
+              mode: $('modeSelect').value,
+              vlm_model: $('vlmSelect').value,
+              burst_gap_seconds: parseFloat($('burstGap').value) || 3.0,
+              burst_top_k: parseInt($('burstTopK').value, 10) || 1,
+              prefer_front_facing: $('preferFront').checked,
+              write_xmp: $('writeXmp').checked,
+            },
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '启动任务失败');
+
+        currentJobId = data.job_id;
+        $('progressPct').textContent = `0 / ${data.total}`;
+        pollTimer = setInterval(pollJob, 700);
+      } catch (err) {
+        alert(err.message);
+        $('startBtn').disabled = false;
+        $('cancelBtn').style.display = 'none';
+      }
+    });
+
+    $('cancelBtn').addEventListener('click', async () => {
+      if (!currentJobId) return;
+      $('cancelBtn').disabled = true;
+      await fetch(`/jobs/${currentJobId}/cancel`, { method: 'POST' });
+    });
+
+    async function pollJob() {
+      if (!currentJobId) return;
+      try {
+        const res = await fetch(`/jobs/${currentJobId}`);
+        const data = await res.json();
+        const total = Math.max(1, data.total || 1);
+        const pct = Math.min(100, Math.round(((data.completed || 0) / total) * 100));
+        $('progressMsg').textContent = data.message || '处理中...';
+        $('progressPct').textContent = `${data.completed || 0} / ${data.total || 0} (${pct}%)`;
+        $('barFill').style.width = `${pct}%`;
+
+        if (data.status === 'done' || data.status === 'cancelled' || data.status === 'error') {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          currentJobId = null;
+          $('startBtn').disabled = false;
+          $('cancelBtn').style.display = 'none';
+          $('cancelBtn').disabled = false;
+
+          if (data.status === 'error') {
+            alert('筛片出错：' + (data.error || data.message));
+            return;
+          }
+          allResults = data.results || [];
+          updateFilterCounts();
+          renderGallery();
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    checkHealth();
+  </script>
+</body>
+</html>

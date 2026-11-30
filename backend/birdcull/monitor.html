@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BirdCull 实时筛片监控窗口</title>
+  <style>
+    :root {
+      --bg: #121418;
+      --panel: #1b1f26;
+      --panel-2: #232833;
+      --border: #2e3543;
+      --text: #eef1f6;
+      --muted: #98a2b3;
+      --accent: #3b82f6;
+      --pick: #22c55e;
+      --pick-bg: rgba(34, 197, 94, 0.13);
+      --rej: #ef4444;
+      --rej-bg: rgba(239, 68, 68, 0.13);
+      --keep: #f59e0b;
+      --keep-bg: rgba(245, 158, 11, 0.11);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); display: inline-block; }
+    .dot.running { background: #22c55e; box-shadow: 0 0 8px #22c55e; animation: pulse 1.3s infinite; }
+    .dot.done { background: #3b82f6; }
+    .dot.error { background: #ef4444; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    main { max-width: 1180px; margin: 0 auto; padding: 16px 20px 44px; }
+
+    .now-card {
+      display: grid; grid-template-columns: 220px 1fr; gap: 16px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px; margin-bottom: 16px; align-items: center;
+    }
+    @media (max-width: 680px) { .now-card { grid-template-columns: 1fr; } }
+    .now-thumb {
+      width: 100%; height: 150px; background: #0b0d10; border-radius: 8px;
+      border: 1px solid var(--border); overflow: hidden; display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 12px;
+    }
+    .now-thumb img { width: 100%; height: 100%; object-fit: contain; }
+    .now-title { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+    .now-sub { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+    .bar-bg { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin-bottom: 10px; }
+    .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #22c55e); transition: width 0.25s; }
+    .stats { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+    .stat-chips { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+    .chip { background: var(--panel-2); border: 1px solid var(--border); padding: 3px 10px; border-radius: 999px; }
+    .chip.pick { color: #86efac; border-color: rgba(34,197,94,0.4); }
+    .chip.keep { color: #fde68a; border-color: rgba(245,158,11,0.4); }
+    .chip.rej { color: #fca5a5; border-color: rgba(239,68,68,0.4); }
+    button {
+      border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; font-weight: 500;
+    }
+    .btn-danger { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }
+    .btn-sec { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); text-decoration: none; font-size: 12px; padding: 6px 10px; border-radius: 8px; }
+
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 14px; }
+    .pill {
+      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+    }
+    .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+    .feed { display: flex; flex-direction: column; gap: 10px; }
+    .item {
+      display: grid; grid-template-columns: 165px 1fr; gap: 14px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; align-items: center;
+    }
+    .item.pick { border-left: 4px solid var(--pick); }
+    .item.keep { border-left: 4px solid var(--keep); }
+    .item.rej { border-left: 4px solid var(--rej); opacity: 0.82; }
+    .item-thumb {
+      width: 165px; height: 112px; background: #0b0d10; border-radius: 6px;
+      overflow: hidden; display: flex; align-items: center; justify-content: center;
+    }
+    .item-thumb img { width: 100%; height: 100%; object-fit: contain; }
+    .item-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .fname { font-weight: 600; font-size: 14px; }
+    .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; }
+    .b-pick { background: var(--pick-bg); color: #86efac; border: 1px solid rgba(34,197,94,0.45); }
+    .b-keep { background: var(--keep-bg); color: #fde68a; border: 1px solid rgba(245,158,11,0.4); }
+    .b-rej { background: var(--rej-bg); color: #fca5a5; border: 1px solid rgba(239,68,68,0.45); }
+    .stars { color: #f59e0b; font-size: 13px; letter-spacing: 1px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .meta span { background: var(--panel-2); border: 1px solid var(--border); padding: 1px 7px; border-radius: 5px; color: #cbd5e1; }
+    .reason {
+      font-size: 13px; padding: 7px 10px; border-radius: 7px; background: var(--panel-2); color: #e5e9f0;
+    }
+    .reason.pick { background: var(--pick-bg); color: #dcfce7; }
+    .reason.rej { background: var(--rej-bg); color: #fee2e2; }
+    .reason.keep { background: var(--keep-bg); color: #fef3c7; }
+    .empty { text-align: center; color: var(--muted); padding: 40px 20px; border: 1px dashed var(--border); border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><span id="statusDot" class="dot"></span> BirdCull 实时筛片监控 <span id="jobTag" style="font-size:12px;color:#98a2b3;font-weight:400;"></span></h1>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <a class="btn-sec" href="/">返回文件夹筛片助手</a>
+      <button id="cancelBtn" class="btn-danger" style="display:none;">取消当前任务</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="now-card">
+      <div class="now-thumb" id="nowThumb">等待任务...</div>
+      <div>
+        <div class="now-title" id="nowTitle">正在连接任务状态...</div>
+        <div class="now-sub" id="nowSub">—</div>
+        <div class="bar-bg"><div class="bar-fill" id="barFill"></div></div>
+        <div class="stats">
+          <div class="stat-chips">
+            <span class="chip" id="statTotal">总计 0 张</span>
+            <span class="chip pick" id="statPick">留用 PICK 0</span>
+            <span class="chip keep" id="statKeep">次优未留用 0</span>
+            <span class="chip rej" id="statRej">排除 REJECT 0</span>
+          </div>
+          <span id="elapsedTxt" style="font-size:12px;color:#98a2b3;"></span>
+        </div>
+      </div>
+    </section>
+
+    <div class="filters" id="filterBar">
+      <button class="pill active" data-f="all">全部 (0)</button>
+      <button class="pill" data-f="pick">只看留用 PICK (0)</button>
+      <button class="pill" data-f="keep">只看不留用/次优 (0)</button>
+      <button class="pill" data-f="rej">只看排除 REJECT (0)</button>
+    </div>
+
+    <div class="feed" id="feed">
+      <div class="empty">正在等待识别结果，每完成一张照片都会在这里实时显示留用 / 不留用理由…</div>
+    </div>
+  </main>
+
+  <script>
+    const jobId = "__JOB_ID__";
+    const $ = (id) => document.getElementById(id);
+    let activeFilter = 'all';
+    let lastItems = [];
+    let lastThumbPath = '';
+    let pollHandle = null;
+
+    $('jobTag').textContent = jobId ? `#${jobId}` : '';
+
+    $('filterBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.pill');
+      if (!btn) return;
+      activeFilter = btn.dataset.f;
+      document.querySelectorAll('.pill').forEach((b) => b.classList.toggle('active', b === btn));
+      renderFeed(lastItems, false);
+    });
+
+    $('cancelBtn').addEventListener('click', async () => {
+      if (!jobId) return;
+      $('cancelBtn').disabled = true;
+      await fetch(`/jobs/${jobId}/cancel`, { method: 'POST' });
+    });
+
+    function classify(r, isFinished) {
+      if (r.pick_status === 1) return 'pick';
+      if (r.pick_status === -1) return 'rej';
+      return isFinished ? 'keep' : 'keep';
+    }
+
+    function matchFilter(r, f, isFinished) {
+      if (f === 'all') return true;
+      return classify(r, isFinished) === f;
+    }
+
+    function renderFeed(items, isRunning) {
+      const isFinished = !isRunning;
+      const pickCount = items.filter((r) => r.pick_status === 1).length;
+      const rejCount = items.filter((r) => r.pick_status === -1).length;
+      const keepCount = items.length - pickCount - rejCount;
+
+      $('statPick').textContent = `留用 PICK ${pickCount}`;
+      $('statKeep').textContent = isRunning ? `待汇总/次优 ${keepCount}` : `次优未留用 ${keepCount}`;
+      $('statRej').textContent = `排除 REJECT ${rejCount}`;
+
+      document.querySelectorAll('.pill').forEach((btn) => {
+        const f = btn.dataset.f;
+        const c = items.filter((r) => matchFilter(r, f, isFinished)).length;
+        btn.textContent = btn.textContent.replace(/\s*\(\d+\)$/, '') + ` (${c})`;
+      });
+
+      let list = items.filter((r) => matchFilter(r, activeFilter, isFinished));
+      if (isFinished) {
+        list = [...list].sort((a, b) => (b.overall_score - a.overall_score) || ((b.stage1?.head_sharpness || 0) - (a.stage1?.head_sharpness || 0)));
+      } else {
+        // While running, show most recently processed photo at the top
+        list = [...list].reverse();
+      }
+
+      if (!list.length) {
+        $('feed').innerHTML = '<div class="empty">当前筛选条件下暂无照片。</div>';
+        return;
+      }
+
+      $('feed').innerHTML = list.map((r) => {
+        const kind = classify(r, isFinished);
+        const badgeTxt = kind === 'pick' ? '留用 PICK' : (kind === 'rej' ? '排除 REJECT' : (isRunning ? '已初筛 · 待连拍汇总' : '不留用（次优）'));
+        const badgeCls = kind === 'pick' ? 'b-pick' : (kind === 'rej' ? 'b-rej' : 'b-keep');
+        const stars = isFinished ? ('★'.repeat(r.rating || 0) + '☆'.repeat(Math.max(0, 5 - (r.rating || 0)))) : '';
+        const s1 = r.stage1 || {};
+        const s2 = r.stage2 || {};
+        const reason = r.decision_reason || r.summary || r.error || '正在评估...';
+        const thumbUrl = `/thumb?path=${encodeURIComponent(r.path)}`;
+        return `
+          <div class="item ${kind}">
+            <div class="item-thumb"><img loading="lazy" src="${thumbUrl}" alt="${r.filename}" /></div>
+            <div>
+              <div class="item-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="fname">${r.filename}</span>
+                  <span class="badge ${badgeCls}">${badgeTxt}</span>
+                  ${stars ? `<span class="stars">${stars}</span>` : ''}
+                </div>
+                <span style="font-size:12px;color:#98a2b3;">${isFinished ? `综合分 ${(r.overall_score || 0).toFixed(1)}` : ''}</span>
+              </div>
+              <div class="meta">
+                <span>头部锐度 ${Math.round(s1.head_sharpness || 0)}（${s1.sharpness_tier || '-'}）</span>
+                <span>朝向：${s2.evaluated ? s2.head_angle : '未进入VLM'}</span>
+                <span>姿态：${s2.evaluated ? s2.pose : '-'}</span>
+                ${r.burst_id ? `<span>连拍 ${r.burst_id} #${r.burst_rank || 1}/${r.burst_size || 1}</span>` : ''}
+                ${r.iso ? `<span>ISO ${r.iso}</span>` : ''}
+              </div>
+              <div class="reason ${kind}">${reason}</div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    async function poll() {
+      if (!jobId) {
+        $('nowTitle').textContent = '当前没有正在运行的任务';
+        $('nowSub').textContent = '在 Lightroom Classic 里点击「鸟类智能筛片」，或点右上角进入文件夹筛片助手开始。';
+        return;
+      }
+      try {
+        const res = await fetch(`/jobs/${jobId}`);
+        if (!res.ok) throw new Error('任务不存在或服务已重启');
+        const d = await res.json();
+
+        const isRunning = d.status === 'running' || d.status === 'queued';
+        $('statusDot').className = 'dot ' + (isRunning ? 'running' : (d.status === 'error' ? 'error' : 'done'));
+        $('cancelBtn').style.display = isRunning ? 'inline-block' : 'none';
+
+        const total = Math.max(1, d.total || 1);
+        const completed = d.completed || 0;
+        const pct = Math.min(100, Math.round((completed / total) * 100));
+        $('barFill').style.width = `${pct}%`;
+        $('statTotal').textContent = `总计 ${d.total || 0} 张`;
+        if (d.elapsed_seconds != null) {
+          $('elapsedTxt').textContent = `已耗时 ${d.elapsed_seconds.toFixed(1)} 秒`;
+        }
+
+        if (isRunning) {
+          const phaseName = d.phase === 'stage2' ? 'Stage 2 本地 VLM 精筛（朝向/姿态/构图）' : 'Stage 1 高速初筛（鸟类分割 + 鸟眼锐度）';
+          $('nowTitle').textContent = d.current_photo_name ? `正在识别：${d.current_photo_name}` : '正在准备任务...';
+          $('nowSub').textContent = `${phaseName} · ${d.message || ''} (${completed}/${d.total || 0})`;
+          if (d.current_photo_path && d.current_photo_path !== lastThumbPath) {
+            lastThumbPath = d.current_photo_path;
+            $('nowThumb').innerHTML = `<img src="/thumb?path=${encodeURIComponent(d.current_photo_path)}" alt="current" />`;
+          }
+        } else {
+          $('nowTitle').textContent = d.status === 'done' ? '筛片全部完成（已自动写回 Lightroom）' : (d.status === 'cancelled' ? '任务已取消' : '任务出错');
+          $('nowSub').textContent = d.message || d.error || '';
+          const firstPick = (d.results || []).find((x) => x.pick_status === 1) || (d.results || [])[0];
+          if (firstPick && firstPick.path !== lastThumbPath) {
+            lastThumbPath = firstPick.path;
+            $('nowThumb').innerHTML = `<img src="/thumb?path=${encodeURIComponent(firstPick.path)}" alt="best" />`;
+          }
+        }
+
+        const items = isRunning ? (d.partial_results || []) : (d.results || []);
+        lastItems = items;
+        renderFeed(items, isRunning);
+
+        if (!isRunning && pollHandle) {
+          clearInterval(pollHandle);
+          pollHandle = null;
+        }
+      } catch (err) {
+        $('nowTitle').textContent = '连接监控状态失败';
+        $('nowSub').textContent = String(err);
+      }
+    }
+
+    poll();
+    if (jobId) {
+      pollHandle = setInterval(poll, 800);
+    }
+  </script>
+</body>
+</html>

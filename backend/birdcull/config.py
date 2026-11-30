@@ -1,0 +1,133 @@
+"""Configuration and data schemas for BirdCull."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import List, Literal, Optional
+from pydantic import BaseModel, Field
+
+PROJECT_DIR = Path(__file__).resolve().parents[2]
+MODELS_DIR = PROJECT_DIR / "models"
+CACHE_DIR = PROJECT_DIR / "cache"
+HF_CACHE_DIR = CACHE_DIR / "huggingface"
+
+# Keep HuggingFace & Ultralytics caches inside the project directory by default
+os.environ.setdefault("HF_HOME", str(HF_CACHE_DIR))
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("YOLO_CONFIG_DIR", str(CACHE_DIR / "ultralytics"))
+
+DEFAULT_YOLO_MODEL = MODELS_DIR / "yolo11l-seg.pt"
+DEFAULT_KEYPOINT_MODEL = MODELS_DIR / "cub200_keypoint_resnet50_slim.pth"
+DEFAULT_FLIGHT_MODEL = MODELS_DIR / "superFlier_efficientnet.pth"
+DEFAULT_VLM_MODEL = "mlx-community/Qwen2.5-VL-7B-Instruct-4bit"
+FAST_VLM_MODEL = "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"
+
+KEYPOINT_MODEL_REPO = "jamesphotography/SuperPicky-models"
+KEYPOINT_MODEL_FILENAME = "cub200_keypoint_resnet50_slim.pth"
+KEYPOINT_MODEL_SHA256 = "25bee11a4846e9065185bf22512e0ce4f81a62da79aece8f1683209f375904a6"
+
+FLIGHT_MODEL_FILENAME = "superFlier_efficientnet.pth"
+FLIGHT_MODEL_SHA256 = "cf2d5bd10fff0af83fbf57fe365221339152aedd712c4bbbb5b757f2838451a7"
+
+RAW_EXTENSIONS = {
+    ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2",
+    ".raf", ".orf", ".rw2", ".dng", ".pef", ".srw", ".iiq", ".3fr",
+}
+IMAGE_EXTENSIONS = RAW_EXTENSIONS | {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic"}
+
+
+class CullConfig(BaseModel):
+    """Runtime options for a culling batch."""
+
+    mode: Literal["standard", "deep", "fast", "full"] = Field(
+        default="standard",
+        description=(
+            "standard (default, ~0.2s/photo): YOLO11 + Eye Keypoints (sharpness & front-facing) "
+            "+ SuperFlier (flight) + Mask Bokeh/Framing; "
+            "deep/full: also runs local MLX Qwen2.5-VL on top candidates (~20s/photo, best for <=30 finalists); "
+            "fast: alias for standard"
+        ),
+    )
+    vlm_model: str = Field(default=DEFAULT_VLM_MODEL)
+    burst_gap_seconds: float = Field(default=3.0, ge=0.0, le=30.0)
+    burst_top_k: int = Field(default=1, ge=1, le=10)
+    max_vlm_per_burst: int = Field(
+        default=4,
+        ge=1,
+        le=20,
+        description="Max sharpest frames per burst sent into Stage 2 VLM to keep large bursts fast",
+    )
+    prefer_front_facing: bool = Field(
+        default=True,
+        description="Give extra ranking boost when bird faces camera with clear eye contact",
+    )
+    stage1_min_sharpness_for_vlm: float = Field(
+        default=260.0,
+        description="Normalized head sharpness (0-1000) required to pass into Stage 2 VLM",
+    )
+    bird_conf_threshold: float = Field(default=0.18, ge=0.05, le=0.95)
+    write_xmp: bool = Field(default=False, description="Write non-destructive .xmp sidecars")
+
+
+class Stage1Result(BaseModel):
+    """Output of Stage 1 fast detection & sharpness measurement."""
+
+    bird_detected: bool = False
+    bird_confidence: float = 0.0
+    bird_count: int = 0
+    bird_area_ratio: float = 0.0
+    bbox: Optional[List[int]] = None  # [x1, y1, x2, y2] on loaded preview
+    head_bbox: Optional[List[int]] = None
+    left_eye_vis: float = 0.0
+    right_eye_vis: float = 0.0
+    beak_vis: float = 0.0
+    visible_eye: Optional[str] = None  # 'left', 'right', 'both', None
+    raw_head_sharpness: float = 0.0  # 0-1000 before ISO factor
+    iso_factor: float = 1.0
+    head_sharpness: float = 0.0      # 0-1000 after ISO factor
+    sharpness_tier: str = "无主体"     # 眼部极锐 / 主体清晰 / 轻微偏软 / 模糊 / 无主体
+    head_angle_fast: str = "未评估"    # Fast keypoint geometry: 正面直视 / 侧脸有眼神 / 背影或无眼
+    is_flying: bool = False          # SuperFlier EfficientNet-B3 flight classification
+    flight_confidence: float = 0.0
+    background_score: float = 0.0    # 0-10 mask-based bokeh cleanliness (high = clean, low = cluttered)
+    framing_score: float = 0.0       # 0-10 subject size + rule-of-thirds composition score
+    passed_to_vlm: bool = False
+
+
+class Stage2Result(BaseModel):
+    """Output of Stage 2 local MLX-VLM evaluation."""
+
+    evaluated: bool = False
+    head_angle: str = "未评估"         # 正面直视 / 侧脸有眼神 / 回眸 / 背影或无眼
+    eye_contact: bool = False
+    eye_clarity: str = "未评估"        # 极锐 / 清晰 / 偏软 / 不可见
+    pose: str = "未评估"               # 飞版展翅 / 停栖 / 捕食互动 / 梳理 / 普通姿态
+    composition_score: float = 0.0    # 0-10
+    background_score: float = 0.0     # 0-10
+    aesthetic_score: float = 0.0      # 0-10
+    summary: str = ""
+    raw_response: Optional[str] = None
+
+
+class PhotoCullResult(BaseModel):
+    """Final aggregated culling decision for one photo."""
+
+    path: str
+    filename: str
+    capture_timestamp: Optional[float] = None
+    camera_key: str = ""
+    iso: Optional[int] = None
+    burst_id: str = ""
+    burst_size: int = 1
+    burst_rank: int = 1
+    is_burst_best: bool = False
+    stage1: Stage1Result = Field(default_factory=Stage1Result)
+    stage2: Stage2Result = Field(default_factory=Stage2Result)
+    overall_score: float = 0.0        # 0-100
+    rating: int = 0                   # 0-5 stars
+    pick_status: int = 0              # 1=Pick, 0=Unflagged, -1=Reject
+    keywords: List[str] = Field(default_factory=list)  # Hierarchical paths using '>'
+    summary: str = ""
+    decision_reason: str = ""         # Explicit Chinese keep / not-keep / reject reason
+    error: Optional[str] = None

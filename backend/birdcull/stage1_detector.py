@@ -1,0 +1,664 @@
+"""Stage 1 (Fast All-in-One): YOLO11-seg + CUB-200 Eye Keypoints (sharpness & head angle) + SuperFlier (flight) + Mask Bokeh Cleanliness."""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from .config import (
+    DEFAULT_FLIGHT_MODEL,
+    DEFAULT_KEYPOINT_MODEL,
+    DEFAULT_YOLO_MODEL,
+    Stage1Result,
+)
+from .image_io import PhotoData
+
+logger = logging.getLogger(__name__)
+
+# COCO class ID for bird
+COCO_BIRD_CLASS = 14
+
+# Calibrated sharpness constants (adapted from SuperPicky's controlled rescaling & ISO studies)
+SHARP_MIN_VAL = 100.0
+SHARP_MAX_VAL = 154016.0
+SIZE_COMP_K = 87.4
+SIZE_COMP_REF = 300.0
+ISO_BASE = 800.0
+ISO_PENALTY_FACTOR = 0.05
+ISO_MIN_FACTOR = 0.5
+
+
+def iso_sharpness_factor(iso_value: Optional[int | float]) -> float:
+    """Log-decay discount for high-ISO grain inflation (-5% per doubling above ISO 800, min 0.5)."""
+    if iso_value is None or iso_value <= ISO_BASE:
+        return 1.0
+    penalty = ISO_PENALTY_FACTOR * math.log2(float(iso_value) / ISO_BASE)
+    return max(ISO_MIN_FACTOR, 1.0 - penalty)
+
+
+def size_compensation(score: float, roi_side: int) -> float:
+    """Subtract geometric Tenengrad density inflation for small ROIs (<300px)."""
+    if SIZE_COMP_K <= 0 or roi_side <= 0 or roi_side >= SIZE_COMP_REF:
+        return score
+    penalty = SIZE_COMP_K * math.log(SIZE_COMP_REF / float(roi_side))
+    return max(0.0, score - penalty)
+
+
+def compute_tenengrad_sharpness(rgb: np.ndarray, mask: Optional[np.ndarray] = None) -> float:
+    """Compute log-normalized, size-compensated Tenengrad sharpness (0-1000) within mask."""
+    if rgb is None or rgb.size == 0:
+        return 0.0
+
+    h, w = rgb.shape[:2]
+    if mask is not None:
+        mask_u8 = mask.astype(np.uint8, copy=False)
+        if mask_u8.shape[:2] != (h, w) or cv2.countNonZero(mask_u8) == 0:
+            return 0.0
+        x, y, rw, rh = cv2.boundingRect(mask_u8)
+        if rw <= 0 or rh <= 0:
+            return 0.0
+        roi = rgb[y : y + rh, x : x + rw]
+        roi_mask = mask_u8[y : y + rh, x : x + rw]
+    else:
+        roi = rgb
+        roi_mask = None
+
+    roi_side = max(roi.shape[:2])
+    gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY) if roi.ndim == 3 else roi
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad_sq = cv2.add(cv2.multiply(gx, gx), cv2.multiply(gy, gy))
+    raw = float(cv2.mean(grad_sq, mask=roi_mask)[0])
+
+    if raw <= SHARP_MIN_VAL:
+        return 0.0
+    if raw >= SHARP_MAX_VAL:
+        score = 1000.0
+    else:
+        score = (math.log(raw) - math.log(SHARP_MIN_VAL)) / (
+            math.log(SHARP_MAX_VAL) - math.log(SHARP_MIN_VAL)
+        ) * 1000.0
+
+    return size_compensation(score, roi_side)
+
+
+def classify_sharpness_tier(sharpness: float, bird_detected: bool) -> str:
+    if not bird_detected:
+        return "无主体"
+    if sharpness >= 560.0:
+        return "眼部极锐"
+    if sharpness >= 400.0:
+        return "主体清晰"
+    if sharpness >= 260.0:
+        return "轻微偏软"
+    return "模糊"
+
+
+def classify_head_angle_fast(
+    left_eye_vis: float,
+    right_eye_vis: float,
+    beak_vis: float,
+    left_eye: Tuple[float, float],
+    right_eye: Tuple[float, float],
+    beak: Tuple[float, float],
+) -> str:
+    """
+    Fast geometric head-angle classification from CUB-200 eye/beak landmarks (~0ms).
+    - Both eyes clearly visible (>=0.35): 正面直视
+    - One eye clearly visible (>=0.30): 侧脸有眼神
+    - Neither eye clearly visible: 背影或无眼
+    """
+    if left_eye_vis >= 0.35 and right_eye_vis >= 0.35:
+        return "正面直视"
+    if max(left_eye_vis, right_eye_vis) >= 0.30:
+        return "侧脸有眼神"
+    if beak_vis >= 0.40 and max(left_eye_vis, right_eye_vis) >= 0.18:
+        return "侧脸有眼神"
+    return "背影或无眼"
+
+
+def compute_background_cleanliness(
+    full_rgb: np.ndarray,
+    bbox: Tuple[int, int, int, int],
+    full_mask: Optional[np.ndarray] = None,
+) -> float:
+    """
+    Fast 0-10 mask-based bokeh / background cleanliness score (~2ms).
+    Measures high-frequency edge clutter in the background outside the bird (especially around it).
+    Smooth sky/bokeh yields low gradient -> 8.5-9.8; messy reeds/branches yield high gradient -> 3.0-5.5.
+    """
+    h, w = full_rgb.shape[:2]
+    scale = min(1.0, 512.0 / float(max(h, w)))
+    sw = max(32, int(round(w * scale)))
+    sh = max(32, int(round(h * scale)))
+    small = cv2.resize(full_rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+
+    # Bird exclusion mask on small canvas
+    if full_mask is not None:
+        bird_m = cv2.resize(full_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
+        bird_m = (bird_m > 127).astype(np.uint8) * 255
+    else:
+        bird_m = np.zeros((sh, sw), dtype=np.uint8)
+        x1, y1, x2, y2 = [int(round(v * scale)) for v in bbox]
+        cv2.rectangle(bird_m, (x1, y1), (x2, y2), 255, -1)
+
+    # Dilate bird mask slightly so bird outline edges don't pollute background clutter
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    bird_dilated = cv2.dilate(bird_m, kernel, iterations=1)
+    bg_mask = cv2.bitwise_not(bird_dilated)
+
+    # Also build a surrounding ring around the bird (where reeds/branches hurt most)
+    ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (71, 71))
+    ring_outer = cv2.dilate(bird_dilated, ring_kernel, iterations=1)
+    ring_mask = cv2.bitwise_and(ring_outer, bg_mask)
+
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad_mag = cv2.magnitude(gx, gy)
+
+    if cv2.countNonZero(bg_mask) < 50:
+        return 6.5
+
+    global_clutter = float(cv2.mean(grad_mag, mask=bg_mask)[0])
+    ring_clutter = (
+        float(cv2.mean(grad_mag, mask=ring_mask)[0])
+        if cv2.countNonZero(ring_mask) >= 50
+        else global_clutter
+    )
+    # Weight immediate surroundings heavier than distant corners
+    clutter = 0.65 * ring_clutter + 0.35 * global_clutter
+
+    # Empirical calibration on 512px Sobel magnitude:
+    # ~2-8: pure blue sky / smooth bokeh -> 9.5
+    # ~10-20: soft bokeh with mild reed/water -> 7.5-8.5
+    # ~25-45: busy reeds / ripples -> 5.0-6.8
+    # >55: heavy dense reeds / twigs -> 2.5-4.5
+    if clutter <= 4.0:
+        score = 9.6
+    elif clutter >= 70.0:
+        score = 2.5
+    else:
+        t = (math.log(clutter) - math.log(4.0)) / (math.log(70.0) - math.log(4.0))
+        score = 9.6 - t * 7.1
+    return round(max(1.0, min(10.0, score)), 1)
+
+
+def compute_framing_score(
+    img_w: int,
+    img_h: int,
+    bbox: Tuple[int, int, int, int],
+    bird_area_ratio: float,
+) -> float:
+    """Fast 0-10 framing score evaluating subject proportion, edge clipping, and thirds placement."""
+    x1, y1, x2, y2 = bbox
+
+    # 1. Subject size score (ideal 3% - 35% of frame)
+    if 0.03 <= bird_area_ratio <= 0.35:
+        size_s = 9.0
+    elif 0.015 <= bird_area_ratio < 0.03:
+        size_s = 7.6
+    elif 0.008 <= bird_area_ratio < 0.015:
+        size_s = 6.2
+    elif bird_area_ratio < 0.008:
+        size_s = 4.2
+    else:
+        size_s = 7.5
+
+    # 2. Edge clipping penalty (bird touching frame border)
+    margin = 4
+    clipped_edges = int(x1 <= margin) + int(y1 <= margin) + int(x2 >= img_w - margin) + int(y2 >= img_h - margin)
+    clip_pen = clipped_edges * 1.2
+
+    # 3. Rule-of-thirds / balanced composition bonus
+    cx = (x1 + x2) / (2.0 * max(1, img_w))
+    cy = (y1 + y2) / (2.0 * max(1, img_h))
+    thirds = [(1 / 3, 1 / 3), (2 / 3, 1 / 3), (1 / 3, 2 / 3), (2 / 3, 2 / 3), (0.5, 0.5)]
+    min_d = min(math.hypot(cx - tx, cy - ty) for tx, ty in thirds)
+    comp_bonus = max(-1.0, 0.8 - min_d * 3.0)
+
+    return round(max(1.0, min(10.0, size_s - clip_pen + comp_bonus)), 1)
+
+
+def _get_torch_device() -> str:
+    import torch
+
+    if torch.backends.mps.is_available():
+        return "mps"
+    if torch.cuda.is_available():
+        return "cuda"
+    return "cpu"
+
+
+def _build_part_localizer():
+    """ResNet50 CUB-200 keypoint model architecture compatible with SuperPicky weights."""
+    import torch
+    import torch.nn as nn
+    import torchvision.models as models
+
+    class PartLocalizer(nn.Module):
+        def __init__(self, num_parts: int = 3, hidden_dim: int = 512, dropout: float = 0.2):
+            super().__init__()
+            self.num_parts = num_parts
+            self.backbone = models.resnet50(weights=None)
+            in_features = self.backbone.fc.in_features
+            self.backbone.fc = nn.Identity()
+            self.head = nn.Sequential(
+                nn.Linear(in_features, hidden_dim),
+                nn.BatchNorm1d(hidden_dim),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.BatchNorm1d(hidden_dim // 2),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+            )
+            self.coord_head = nn.Linear(hidden_dim // 2, num_parts * 2)
+            self.vis_head = nn.Linear(hidden_dim // 2, num_parts)
+
+        def forward(self, x):
+            features = self.head(self.backbone(x))
+            coords = torch.sigmoid(self.coord_head(features)).view(-1, self.num_parts, 2)
+            vis = torch.sigmoid(self.vis_head(features))
+            return coords, vis
+
+    return PartLocalizer()
+
+
+def _build_flight_classifier():
+    """EfficientNet-B3 bird-in-flight binary classifier compatible with SuperFlier weights."""
+    import torch.nn as nn
+    import torchvision.models as models
+
+    model = models.efficientnet_b3(weights=None)
+    in_features = model.classifier[1].in_features
+    model.classifier = nn.Sequential(
+        nn.Dropout(0.2),
+        nn.Linear(in_features, 1),
+        nn.Sigmoid(),
+    )
+    return model
+
+
+@dataclass
+class Stage1Output:
+    result: Stage1Result
+    head_crop: Optional[np.ndarray] = None  # RGB head close-up for optional deep VLM
+
+
+class Stage1Detector:
+    """Fast all-in-one GPU detector: YOLO11-seg + CUB-200 Keypoints + SuperFlier + Mask Bokeh."""
+
+    KEYPOINT_IMG_SIZE = 416
+    FLIGHT_IMG_SIZE = 384
+    VIS_THRESHOLD = 0.3
+
+    def __init__(
+        self,
+        yolo_model_path: Path = DEFAULT_YOLO_MODEL,
+        keypoint_model_path: Path = DEFAULT_KEYPOINT_MODEL,
+        flight_model_path: Path = DEFAULT_FLIGHT_MODEL,
+    ):
+        self.yolo_model_path = Path(yolo_model_path)
+        self.keypoint_model_path = Path(keypoint_model_path)
+        self.flight_model_path = Path(flight_model_path)
+        self.device = _get_torch_device()
+        self._yolo = None
+        self._kp_model = None
+        self._kp_transform = None
+        self._kp_half = False
+        self._kp_checked = False
+        self._flight_model = None
+        self._flight_transform = None
+        self._flight_checked = False
+
+    def _load_yolo(self):
+        if self._yolo is not None:
+            return
+        from ultralytics import YOLO
+
+        # Restore OpenCV thread pool that ultralytics disables on import
+        cv2.setNumThreads(-1)
+
+        if not self.yolo_model_path.exists():
+            raise FileNotFoundError(
+                f"YOLO model not found at {self.yolo_model_path}. Run scripts/download_models.sh first."
+            )
+        logger.info("Loading YOLO11 segmentation model from %s on %s", self.yolo_model_path, self.device)
+        self._yolo = YOLO(str(self.yolo_model_path))
+
+    def _load_keypoint_model(self):
+        if self._kp_checked:
+            return
+        self._kp_checked = True
+        if not self.keypoint_model_path.exists():
+            logger.warning("Keypoint model not found at %s; using segmented bird sharpness.", self.keypoint_model_path)
+            return
+
+        import torch
+        from torchvision import transforms
+
+        logger.info("Loading CUB-200 keypoint model from %s on %s", self.keypoint_model_path, self.device)
+        model = _build_part_localizer()
+        ckpt = torch.load(str(self.keypoint_model_path), map_location="cpu", weights_only=True)
+        state = ckpt["model_state_dict"] if isinstance(ckpt, dict) and "model_state_dict" in ckpt else ckpt
+        model.load_state_dict(state)
+        self._kp_half = False
+        try:
+            model = model.to(self.device)
+            if self.device in ("mps", "cuda"):
+                model = model.half()
+                self._kp_half = True
+        except Exception:
+            self.device = "cpu"
+            model = model.to("cpu")
+            self._kp_half = False
+        model.eval()
+        self._kp_model = model
+        self._kp_transform = transforms.Compose(
+            [
+                transforms.Resize((self.KEYPOINT_IMG_SIZE, self.KEYPOINT_IMG_SIZE)),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ]
+        )
+
+    def _load_flight_model(self):
+        if self._flight_checked:
+            return
+        self._flight_checked = True
+        if not self.flight_model_path.exists():
+            logger.info("SuperFlier model not found at %s; skipping fast flight detection.", self.flight_model_path)
+            return
+
+        import torch
+        from torchvision import transforms
+
+        logger.info("Loading SuperFlier model from %s on %s", self.flight_model_path, self.device)
+        model = _build_flight_classifier()
+        state = torch.load(str(self.flight_model_path), map_location="cpu", weights_only=True)
+        model.load_state_dict(state)
+        try:
+            model = model.to(self.device)
+        except Exception:
+            model = model.to("cpu")
+        model.eval()
+        self._flight_model = model
+        self._flight_transform = transforms.Compose(
+            [
+                transforms.Resize((self.FLIGHT_IMG_SIZE, self.FLIGHT_IMG_SIZE)),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ]
+        )
+
+    def release_gpu_cache(self) -> None:
+        """Free PyTorch MPS/CUDA cached memory."""
+        import gc
+        import torch
+
+        gc.collect()
+        if torch.backends.mps.is_available():
+            try:
+                torch.mps.empty_cache()
+            except Exception:
+                pass
+        elif torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def _predict_flight(self, bird_crop: np.ndarray) -> Tuple[bool, float]:
+        if self._flight_model is None or bird_crop is None or bird_crop.size == 0:
+            return False, 0.0
+        import torch
+
+        dev = next(self._flight_model.parameters()).device
+        tensor = self._flight_transform(Image.fromarray(bird_crop)).unsqueeze(0).to(dev)
+        with torch.inference_mode():
+            prob = float(self._flight_model(tensor).item())
+        return prob >= 0.5, round(prob, 3)
+
+    def analyze(
+        self,
+        photo: PhotoData,
+        conf_threshold: float = 0.18,
+        need_head_crop: bool = False,
+    ) -> Stage1Output:
+        self._load_yolo()
+        self._load_keypoint_model()
+        self._load_flight_model()
+
+        rgb = photo.rgb
+        img_h, img_w = rgb.shape[:2]
+
+        # Pass BGR numpy directly (faster than constructing PIL Image; Ultralytics expects BGR for ndarray)
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        preds = self._yolo.predict(
+            source=bgr,
+            classes=[COCO_BIRD_CLASS],
+            conf=conf_threshold,
+            imgsz=640,
+            device=self.device,
+            verbose=False,
+        )
+
+        # Rescue pass at 1024px only if 640px missed a tiny distant bird
+        if not preds or preds[0].boxes is None or len(preds[0].boxes) == 0:
+            preds = self._yolo.predict(
+                source=bgr,
+                classes=[COCO_BIRD_CLASS],
+                conf=max(0.14, conf_threshold - 0.04),
+                imgsz=1024,
+                device=self.device,
+                verbose=False,
+            )
+
+        if not preds or preds[0].boxes is None or len(preds[0].boxes) == 0:
+            res = Stage1Result(
+                bird_detected=False,
+                iso_factor=iso_sharpness_factor(photo.iso),
+                sharpness_tier="无主体",
+            )
+            return Stage1Output(result=res, head_crop=None)
+
+        pred = preds[0]
+        boxes_xyxy = pred.boxes.xyxy.cpu().numpy()
+        confs = pred.boxes.conf.cpu().numpy()
+        masks_data = pred.masks.data.cpu().numpy() if pred.masks is not None else None
+
+        # Pick primary bird prioritizing confidence so blurry foliage false positives lose to crisp birds
+        best_idx = 0
+        best_priority = -1.0
+        img_area = float(img_h * img_w)
+        for i, (box, conf) in enumerate(zip(boxes_xyxy, confs)):
+            bw = max(1.0, float(box[2] - box[0]))
+            bh = max(1.0, float(box[3] - box[1]))
+            area_ratio = (bw * bh) / img_area
+            priority = (float(conf) ** 2.5) * (max(area_ratio, 1e-6) ** 0.25)
+            if priority > best_priority:
+                best_priority = priority
+                best_idx = i
+
+        x1, y1, x2, y2 = [int(round(v)) for v in boxes_xyxy[best_idx]]
+        x1 = max(0, min(x1, img_w - 1))
+        y1 = max(0, min(y1, img_h - 1))
+        x2 = max(x1 + 1, min(x2, img_w))
+        y2 = max(y1 + 1, min(y2, img_h))
+
+        bird_crop = rgb[y1:y2, x1:x2]
+        bird_area_ratio = float((x2 - x1) * (y2 - y1)) / img_area
+
+        full_mask: Optional[np.ndarray] = None
+        seg_crop: Optional[np.ndarray] = None
+        if masks_data is not None and best_idx < len(masks_data):
+            full_mask = cv2.resize(
+                (masks_data[best_idx] > 0.5).astype(np.uint8) * 255,
+                (img_w, img_h),
+                interpolation=cv2.INTER_NEAREST,
+            )
+            seg_crop = full_mask[y1:y2, x1:x2]
+
+        # Keypoint & head sharpness + fast head orientation
+        left_vis = right_vis = beak_vis = 0.0
+        visible_eye: Optional[str] = None
+        head_angle_fast = "未评估"
+        head_bbox_full: Optional[list[int]] = None
+        head_crop: Optional[np.ndarray] = None
+
+        if self._kp_model is not None and bird_crop.size > 0:
+            (
+                raw_sharp,
+                left_vis,
+                right_vis,
+                beak_vis,
+                visible_eye,
+                head_angle_fast,
+                head_bbox_full,
+                head_crop,
+            ) = self._analyze_with_keypoints(
+                rgb, bird_crop, seg_crop, (x1, y1, x2, y2), need_head_crop=need_head_crop
+            )
+        else:
+            raw_sharp = compute_tenengrad_sharpness(bird_crop, seg_crop)
+            head_bbox_full = [x1, y1, x2, y2]
+            if need_head_crop:
+                head_crop = self._expand_crop(rgb, x1, y1, x2, y2, pad_ratio=0.12)
+
+        iso_fac = iso_sharpness_factor(photo.iso)
+        norm_sharp = raw_sharp * iso_fac
+        tier = classify_sharpness_tier(norm_sharp, bird_detected=True)
+
+        # Fast flight detection (padded bird crop) + mask-based background cleanliness & framing
+        flight_crop = self._expand_crop(rgb, x1, y1, x2, y2, pad_ratio=0.15)
+        is_flying, flight_conf = self._predict_flight(flight_crop)
+        bg_score = compute_background_cleanliness(rgb, (x1, y1, x2, y2), full_mask)
+        frame_score = compute_framing_score(img_w, img_h, (x1, y1, x2, y2), bird_area_ratio)
+
+        res = Stage1Result(
+            bird_detected=True,
+            bird_confidence=round(float(confs[best_idx]), 4),
+            bird_count=len(boxes_xyxy),
+            bird_area_ratio=round(bird_area_ratio, 4),
+            bbox=[x1, y1, x2, y2],
+            head_bbox=head_bbox_full,
+            left_eye_vis=round(left_vis, 3),
+            right_eye_vis=round(right_vis, 3),
+            beak_vis=round(beak_vis, 3),
+            visible_eye=visible_eye,
+            raw_head_sharpness=round(raw_sharp, 1),
+            iso_factor=round(iso_fac, 3),
+            head_sharpness=round(norm_sharp, 1),
+            sharpness_tier=tier,
+            head_angle_fast=head_angle_fast,
+            is_flying=is_flying,
+            flight_confidence=flight_conf,
+            background_score=bg_score,
+            framing_score=frame_score,
+        )
+        return Stage1Output(result=res, head_crop=head_crop)
+
+    def _analyze_with_keypoints(
+        self,
+        full_rgb: np.ndarray,
+        bird_crop: np.ndarray,
+        seg_crop: Optional[np.ndarray],
+        bbox: Tuple[int, int, int, int],
+        need_head_crop: bool = False,
+    ) -> Tuple[float, float, float, float, Optional[str], str, list[int], Optional[np.ndarray]]:
+        import torch
+
+        x1, y1, x2, y2 = bbox
+        ch, cw = bird_crop.shape[:2]
+
+        tensor = self._kp_transform(Image.fromarray(bird_crop)).unsqueeze(0).to(self.device)
+        if self._kp_half:
+            tensor = tensor.half()
+        with torch.inference_mode():
+            coords, vis = self._kp_model(tensor)
+        coords = coords[0].float().cpu().numpy()
+        vis = vis[0].float().cpu().numpy()
+
+        left_eye = (float(coords[0, 0]), float(coords[0, 1]))
+        right_eye = (float(coords[1, 0]), float(coords[1, 1]))
+        beak = (float(coords[2, 0]), float(coords[2, 1]))
+        left_vis, right_vis, beak_vis = float(vis[0]), float(vis[1]), float(vis[2])
+
+        l_ok = left_vis >= self.VIS_THRESHOLD
+        r_ok = right_vis >= self.VIS_THRESHOLD
+        b_ok = beak_vis >= self.VIS_THRESHOLD
+
+        if l_ok and r_ok:
+            visible_eye = "both"
+            d_l = math.hypot(left_eye[0] - beak[0], left_eye[1] - beak[1])
+            d_r = math.hypot(right_eye[0] - beak[0], right_eye[1] - beak[1])
+            eye = left_eye if d_l >= d_r else right_eye
+            low_vis_penalty = 1.0
+        elif l_ok:
+            visible_eye = "left"
+            eye = left_eye
+            low_vis_penalty = 1.0
+        elif r_ok:
+            visible_eye = "right"
+            eye = right_eye
+            low_vis_penalty = 1.0
+        else:
+            visible_eye = None
+            eye = left_eye if left_vis >= right_vis else right_eye
+            low_vis_penalty = 0.8
+
+        head_angle_fast = classify_head_angle_fast(
+            left_vis, right_vis, beak_vis, left_eye, right_eye, beak
+        )
+
+        eye_px = (int(eye[0] * cw), int(eye[1] * ch))
+        beak_px = (int(beak[0] * cw), int(beak[1] * ch))
+
+        if b_ok:
+            radius = int(math.hypot(eye_px[0] - beak_px[0], eye_px[1] - beak_px[1]) * 1.2)
+        else:
+            radius = int(max(cw, ch) * 0.15)
+        radius = max(12, min(radius, max(12, min(cw, ch) // 2)))
+
+        circle_mask = np.zeros((ch, cw), dtype=np.uint8)
+        cv2.circle(circle_mask, eye_px, radius, 255, -1)
+        if seg_crop is not None and seg_crop.shape[:2] == (ch, cw):
+            head_mask = cv2.bitwise_and(circle_mask, seg_crop)
+            if cv2.countNonZero(head_mask) < 25:
+                head_mask = circle_mask
+        else:
+            head_mask = circle_mask
+
+        raw_sharp = compute_tenengrad_sharpness(bird_crop, head_mask) * low_vis_penalty
+
+        cx = x1 + eye_px[0]
+        cy = y1 + eye_px[1]
+        crop_r = max(int(radius * 2.2), 96)
+        hx1 = max(0, cx - crop_r)
+        hy1 = max(0, cy - crop_r)
+        hx2 = min(full_rgb.shape[1], cx + crop_r)
+        hy2 = min(full_rgb.shape[0], cy + crop_r)
+        head_crop = full_rgb[hy1:hy2, hx1:hx2].copy() if need_head_crop else None
+
+        return (
+            raw_sharp,
+            left_vis,
+            right_vis,
+            beak_vis,
+            visible_eye,
+            head_angle_fast,
+            [hx1, hy1, hx2, hy2],
+            head_crop,
+        )
+
+    @staticmethod
+    def _expand_crop(rgb: np.ndarray, x1: int, y1: int, x2: int, y2: int, pad_ratio: float = 0.12) -> np.ndarray:
+        h, w = rgb.shape[:2]
+        pw = int((x2 - x1) * pad_ratio)
+        ph = int((y2 - y1) * pad_ratio)
+        return rgb[max(0, y1 - ph) : min(h, y2 + ph), max(0, x1 - pw) : min(w, x2 + pw)].copy()
