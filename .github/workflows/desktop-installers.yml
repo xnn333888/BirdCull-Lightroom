@@ -12,6 +12,11 @@ on:
       - "pyproject.toml"
       - "tests/**"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested installers from main as a GitHub Release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,7 +76,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
+    if: >-
+      github.ref_type == 'tag' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish)
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -81,12 +88,32 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: installers
-      - name: Create prerelease draft with verified installers
+      - name: Release verified installers
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-          test "$GITHUB_REF_NAME" = "v$version"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --generate-notes \
+          tag="v$version"
+          flags=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+            flags+=(--verify-tag --draft)
+          else
+            flags+=(--target "$GITHUB_SHA")
+          fi
+          if [[ "$version" =~ (a|b|rc)[0-9]+$ ]]; then
+            flags+=(--prerelease)
+          fi
+          notes="$(mktemp)"
+          cat > "$notes" <<'NOTES'
+          ### 下载安装
+          - **macOS 15+（Apple Silicon / Intel）**：打开 `.dmg`，双击 `Install.command`。
+          - **Windows 10/11 x64**：运行 `setup.exe`，安装后从开始菜单打开 BirdCull。
+          - 首次安装需要联网下载运行环境和模型。安装包未签名，系统可能提示无法验证发布者。
+          - 安装后重启 Lightroom Classic，在图库的「增效工具额外功能」里打开 BirdCull。
+
+          安装包已在 Apple Silicon、Intel Mac 和 Windows x64 的 GitHub Actions 环境中构建，并通过标准模型筛片测试。
+          NOTES
+          gh release create "$tag" "${flags[@]}" --title "BirdCull $version" --notes-file "$notes" --generate-notes \
             installers/BirdCull-macos-arm64/* installers/BirdCull-windows-x64/*
