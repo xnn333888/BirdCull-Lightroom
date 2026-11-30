@@ -111,9 +111,15 @@ def main() -> None:
     name = f"BirdCull-{VERSION}-{platform_name}-{arch}-offline"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    scratch = ROOT / "build" / name
-    if scratch.exists():
+    # NSIS uses Windows APIs with MAX_PATH limits when reading the runtime tree.
+    scratch = ROOT / "build" / name if macos else Path(ROOT.drive + "/") / "bc-build"
+    if macos and scratch.exists():
         shutil.rmtree(scratch)
+    if not macos:
+        import tempfile
+
+        scratch.mkdir(exist_ok=True)
+        scratch = Path(tempfile.mkdtemp(dir=scratch, prefix="bc-"))
     stage = scratch / "installer"
     shutil.copytree(ROOT / "packaging" / platform_name, stage)
     payload = stage / "payload"
