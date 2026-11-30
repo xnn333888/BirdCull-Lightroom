@@ -1,6 +1,6 @@
 [project]
 name = "birdcull"
-version = "0.5.0rc4"
+version = "0.5.0rc5"
 description = "Local two-stage AI bird photography culling engine & Lightroom Classic plugin (YOLO11 + Bird Eye Keypoints + Apple MLX Qwen2.5-VL)"
 requires-python = ">=3.11,<3.13"
 dependencies = [

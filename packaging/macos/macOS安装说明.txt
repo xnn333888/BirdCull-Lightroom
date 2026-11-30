@@ -1,32 +1,33 @@
-BirdCull macOS 离线版 — 安装与使用说明
+BirdCull Lightroom Classic 插件（macOS 离线版）安装说明
 ====================================================================
 
-一、安装步骤（非常重要：请先拖入「应用程序」）
+一、为什么需要把 BirdCull.app 拖入「应用程序」？
 --------------------------------------------------------------------
-1. 将左侧「BirdCull.app」拖拽到右侧「Applications（应用程序）」文件夹中。
-   ★ 请勿在磁盘映像（DMG）窗口内直接双击运行，否则无法正常部署服务。
+Lightroom Classic 插件本身（Lua）无法直接运行 AI 视觉模型，需要内置的本地
+离线 AI 引擎在后台提供算力。将 BirdCull.app 放进「应用程序」后，仅需双击
+初始化一次，之后全程直接在 Lightroom Classic 内使用插件即可（不会弹出网页）。
 
-2. 打开访达 →「应用程序」，双击打开「BirdCull」。
-   - 由于预览版暂未购买 Apple 开发者公证，首次打开可能提示「无法验证开发者」或「Apple 无法检查其是否包含恶意软件」：
-     请打开「系统设置」→「隐私与安全性」，向下滚动到安全性区域，点击「仍要打开」并输入开机密码确认一次即可。
-
-3. 首次打开 BirdCull 时会自动完成以下配置（仅需数秒，无需联网）：
-   - 校验并初始化三个内置标准筛片模型（无需复制 2 GB Python 运行时）
-   - 自动安装 Lightroom Classic 插件至：
-     ~/Library/Application Support/Adobe/Lightroom/Modules/BirdCull.lrplugin
-   - 启动本地筛片服务（http://127.0.0.1:8765/）并打开网页控制台
-
-二、在 Lightroom Classic 中使用
+二、安装步骤（全程可断网）
 --------------------------------------------------------------------
-1. 首次配置完成后，重启 Adobe Lightroom Classic。
-2. 在「图库」中选中照片，点击菜单：
+1. 将左侧「BirdCull.app」拖入右侧「Applications（应用程序）」文件夹。
+   ★ 请勿在 DMG 窗口内直接双击运行。
+
+2. 打开访达 →「应用程序」，双击「BirdCull」完成一次性插件安装与后台引擎启动。
+   - 如因暂未公证提示「无法验证开发者」：前往「系统设置 → 隐私与安全性」
+     点击「仍要打开」确认一次即可。
+   - 看到「BirdCull Lightroom Classic 插件已安装完成」弹窗即表示就绪。
+
+3. 重启 Adobe Lightroom Classic，在图库选中照片，打开菜单：
    「图库」→「增效工具额外功能」→「鸟类智能筛片 (BirdCull)...」
-3. 如果菜单中没有自动显示，请点击「文件」→「增效工具管理器...」→「添加」，
-   手动选择：
-   ~/Library/Application Support/Adobe/Lightroom/Modules/BirdCull.lrplugin
+   （或在「文件 → 增效工具额外信息」中打开）
 
-三、日志与反馈
+   ★ 若重启后菜单未自动显示插件：
+     点击「文件 → 增效工具管理器... → 添加」，选择：
+     ~/Library/Application Support/Adobe/Lightroom/Modules/BirdCull.lrplugin
+
+三、日志与卸载
 --------------------------------------------------------------------
 - 日志目录：~/Library/Application Support/BirdCull/logs/
-- 如需卸载：退出 BirdCull 后，将「应用程序/BirdCull.app」移到废纸篓，并可删除
-  ~/Library/LaunchAgents/com.birdcull.server.plist 与 ~/Library/Application Support/BirdCull。
+- 如需卸载：将「应用程序/BirdCull.app」移到废纸篓，并可删除
+  ~/Library/LaunchAgents/com.birdcull.server.plist 与
+  ~/Library/Application Support/BirdCull。

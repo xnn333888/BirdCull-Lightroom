@@ -100,6 +100,12 @@ def test_macos_launcher_scripts_syntax_and_dmg_guard():
     assert res.returncode != 0
     assert "应用程序" in res.stdout
 
+    # Ensure macOS launch stays silent (no automatic browser popup)
+    launch_text = (ROOT / "packaging/macos/LaunchBirdCull.sh").read_text(encoding="utf-8")
+    open_text = (ROOT / "packaging/macos/OpenBirdCull").read_text(encoding="utf-8")
+    assert '"$launcher" --check-only' in launch_text
+    assert 'if [[ "${1:-}" == --open-ui ]]; then' in open_text
+
 
 def test_macos_applescript_compiles_and_signs(tmp_path: Path):
     if sys.platform != "darwin":

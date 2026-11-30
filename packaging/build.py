@@ -29,7 +29,9 @@ MACOS_APP_SCRIPT = """on run
     try
         set outText to do shell script cmd
         if outText contains "BIRDCULL_FIRST_SETUP=1" then
-            display dialog "BirdCull 初始化完成，已安装 Lightroom Classic 插件并启动本地服务。请重启 Lightroom Classic 后在「图库 → 增效工具额外功能」中打开 BirdCull。" buttons {"好的"} default button "好的" with title "BirdCull"
+            display dialog "BirdCull Lightroom Classic 插件已安装完成，本地 AI 引擎已在后台就绪。请重启 Lightroom Classic，在「图库 → 增效工具额外功能 → 鸟类智能筛片 (BirdCull)…」中使用。" buttons {"好的"} default button "好的" with title "BirdCull"
+        else
+            display dialog "BirdCull 本地 AI 引擎正在后台运行，请直接打开 Lightroom Classic 使用插件。" buttons {"好的"} default button "好的" with title "BirdCull"
         end if
     on error messageText
         display alert "BirdCull 启动失败" message messageText as critical

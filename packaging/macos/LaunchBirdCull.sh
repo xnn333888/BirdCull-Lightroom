@@ -102,7 +102,7 @@ if [[ "$plist_changed" == "1" ]] || ! launchctl print "$domain/com.birdcull.serv
     launchctl bootstrap "$domain" "$agent" 2>/dev/null || true
 fi
 
-"$launcher"
+"$launcher" --check-only
 if [[ "$plugin_changed" == "1" ]]; then
     echo "BIRDCULL_FIRST_SETUP=1"
 fi

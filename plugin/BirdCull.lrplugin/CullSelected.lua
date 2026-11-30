@@ -8,6 +8,7 @@ local LrFileUtils = import 'LrFileUtils'
 local LrFunctionContext = import 'LrFunctionContext'
 local LrHttp = import 'LrHttp'
 local LrLogger = import 'LrLogger'
+local LrPathUtils = import 'LrPathUtils'
 local LrPrefs = import 'LrPrefs'
 local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
@@ -305,6 +306,43 @@ local function buildLiveLogText(partialResults)
     return table.concat(lines, '\n')
 end
 
+local function tryWakeLocalEngine()
+    if MAC_ENV then
+        local home = LrPathUtils.getStandardFilePath('home') or ''
+        local launcher = LrPathUtils.child(LrPathUtils.child(LrPathUtils.child(LrPathUtils.child(home, 'Library'), 'Application Support'), 'BirdCull'), 'OpenBirdCull')
+        if LrFileUtils.exists(launcher) then
+            LrTasks.pcall(function()
+                LrTasks.execute(string.format('"%s" --check-only >/dev/null 2>&1', launcher))
+            end)
+            return true
+        end
+    elseif WIN_ENV then
+        local localAppData = os.getenv('LOCALAPPDATA') or ''
+        if localAppData ~= '' then
+            local script = localAppData .. '\\BirdCull\\OpenBirdCull.ps1'
+            if LrFileUtils.exists(script) then
+                LrTasks.pcall(function()
+                    LrTasks.execute(string.format(
+                        'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s" -Background',
+                        script
+                    ))
+                end)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function checkHealth(serverUrl)
+    local healthBody = LrHttp.get(serverUrl .. '/health', {}, 4)
+    local healthOk, health = pcall(Json.decode, healthBody or '')
+    if healthOk and type(health) == 'table' and health.ok then
+        return health
+    end
+    return nil
+end
+
 local function runCullWorkflow()
     local catalog = LrApplication.activeCatalog()
     local selectedPhotos = catalog:getTargetPhotos()
@@ -320,13 +358,15 @@ local function runCullWorkflow()
         return
     end
 
-    -- Silent health check (auto-started LaunchAgent should already be running)
-    local healthBody = LrHttp.get(cfg.serverUrl .. '/health', {}, 4)
-    local healthOk, health = pcall(Json.decode, healthBody or '')
-    if not healthOk or type(health) ~= 'table' or not health.ok then
+    -- Silent health check; if background AI engine is asleep, wake it automatically without opening a browser
+    local health = checkHealth(cfg.serverUrl)
+    if not health and tryWakeLocalEngine() then
+        health = checkHealth(cfg.serverUrl)
+    end
+    if not health then
         LrDialogs.message(
             'BirdCull 后台引擎未就绪',
-            '未检测到本地 AI 后台服务，请先从应用程序或开始菜单打开 BirdCull，再重试。',
+            '未检测到本地 AI 后台服务，请确认已运行过 BirdCull 初始化程序（Mac 请从「应用程序」打开一次 BirdCull），再重试。',
             'warning'
         )
         return
