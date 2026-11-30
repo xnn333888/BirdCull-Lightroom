@@ -10,7 +10,7 @@ RequestExecutionLevel user
 
 Name "BirdCull ${BirdCullVersion}"
 InstallDir "$LOCALAPPDATA\BirdCull\setup"
-OutFile "${OutputDirectory}\BirdCull-${BirdCullVersion}-windows-x64-cpu-setup.exe"
+OutFile "${OutputFile}"
 SetCompressor /SOLID lzma
 ShowInstDetails show
 Page components
@@ -31,15 +31,18 @@ Section "BirdCull and Lightroom Classic plug-in"
     SectionIn RO
     SetShellVarContext current
     SetOutPath "$INSTDIR"
+    File "LICENSE"
+    File "ThirdPartyModels.txt"
+    File "GPL-3.0.txt"
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR\installer"
     File "Install.ps1"
     File "OpenBirdCull.ps1"
-    File "README.md"
-    File "LICENSE"
     File /r "payload"
 
     ClearErrors
     ${DisableX64FSRedirection}
-    ExecWait '"${PowerShell}" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Install.ps1" -NoLaunch' $0
+    ExecWait '"${PowerShell}" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installer\Install.ps1" -NoLaunch' $0
     ${EnableX64FSRedirection}
     ${If} ${Errors}
     ${OrIf} $0 != 0
@@ -72,6 +75,8 @@ Section "Uninstall"
     Delete "$INSTDIR\OpenBirdCull.ps1"
     Delete "$INSTDIR\README.md"
     Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\ThirdPartyModels.txt"
+    Delete "$INSTDIR\GPL-3.0.txt"
     RMDir /r "$INSTDIR\payload"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"

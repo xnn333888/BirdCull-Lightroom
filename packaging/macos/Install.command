@@ -18,30 +18,9 @@ if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 && "$(uname -m)"
 fi
 
 export BIRDCULL_DATA_DIR="$data_dir"
-export UV_PYTHON_INSTALL_DIR="$data_dir/tools/python"
-export UV_CACHE_DIR="$data_dir/cache/uv"
-export UV_PYTHON_PREFERENCE=only-managed
-export UV_LINK_MODE=copy
-uv_bin="$data_dir/tools/bin/uv"
-if [[ ! -x "$uv_bin" ]]; then
-    uv_installer="$(mktemp)"
-    curl -fsSL --retry 3 -o "$uv_installer" https://astral.sh/uv/0.9.26/install.sh
-    env UV_INSTALL_DIR="$data_dir/tools/bin" UV_NO_MODIFY_PATH=1 /bin/sh "$uv_installer"
-    rm -f "$uv_installer"
-fi
-
-echo "正在安装 BirdCull 运行环境和筛片模型，首次安装需要联网。"
-python_version=3.12
-if [[ "$(uname -m)" == x86_64 ]]; then
-    python_version=3.11
-fi
-runtime_dir="$data_dir/runtime"
-if [[ ! -x "$runtime_dir/bin/python" ]]; then
-    "$uv_bin" venv --python "$python_version" "$runtime_dir"
-fi
-python_bin="$runtime_dir/bin/python"
-"$uv_bin" pip install --only-binary ':all:' --python "$python_bin" "$source_dir/payload/"birdcull-*.whl
-"$python_bin" -m birdcull.cli download-models --vlm none --require-standard
+payload="$source_dir/payload"
+echo "正在安装本地运行环境和筛片模型。"
+python_bin="$("$payload/python/bin/python3" -I "$payload/offline_payload.py")"
 
 launcher="$data_dir/OpenBirdCull"
 install -m 755 "$source_dir/OpenBirdCull" "$launcher"

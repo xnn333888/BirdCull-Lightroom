@@ -10,38 +10,10 @@ try {
     }
 
     $env:BIRDCULL_DATA_DIR = $DataDir
-    $env:UV_PYTHON_INSTALL_DIR = Join-Path $DataDir 'tools\python'
-    $env:UV_CACHE_DIR = Join-Path $DataDir 'cache\uv'
-    $env:UV_PYTHON_PREFERENCE = 'only-managed'
-    $env:UV_LINK_MODE = 'copy'
-    $env:UV_INSTALL_DIR = Join-Path $DataDir 'tools\bin'
-    $env:UV_NO_MODIFY_PATH = '1'
-    $Uv = Join-Path $env:UV_INSTALL_DIR 'uv.exe'
-    if (-not (Test-Path $Uv)) {
-        $Bootstrap = Join-Path ([IO.Path]::GetTempPath()) ('birdcull-uv-' + [guid]::NewGuid() + '.ps1')
-        try {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://astral.sh/uv/0.9.26/install.ps1' -OutFile $Bootstrap
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Bootstrap
-            if ($LASTEXITCODE -ne 0) { throw 'uv installation failed.' }
-        } finally {
-            Remove-Item -LiteralPath $Bootstrap -ErrorAction SilentlyContinue
-        }
-    }
-    if (-not (Test-Path $Uv)) { throw 'uv.exe is missing.' }
-
-    $Runtime = Join-Path $DataDir 'runtime'
-    $Python = Join-Path $Runtime 'Scripts\python.exe'
-    if (-not (Test-Path $Python)) {
-        & $Uv venv --python 3.12 $Runtime
-        if ($LASTEXITCODE -ne 0) { throw 'Python environment setup failed.' }
-    }
-    $Wheel = Get-ChildItem -Path (Join-Path $PSScriptRoot 'payload') -Filter 'birdcull-*.whl' -File
-    if (@($Wheel).Count -ne 1) { throw 'BirdCull installer payload is incomplete.' }
-    & $Uv --preview pip install --torch-backend cpu --only-binary ':all:' --python $Python $Wheel.FullName
-    if ($LASTEXITCODE -ne 0) { throw 'BirdCull dependency installation failed.' }
-
-    & $Python -m birdcull.cli download-models --vlm none --require-standard
-    if ($LASTEXITCODE -ne 0) { throw 'Required model download failed.' }
+    $Payload = Join-Path $PSScriptRoot 'payload'
+    Write-Host 'Installing bundled Python and models.'
+    & (Join-Path $Payload 'python\python.exe') -I (Join-Path $Payload 'offline_payload.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled runtime installation failed.' }
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OpenBirdCull.ps1') -Destination $DataDir -Force
     & (Join-Path $DataDir 'OpenBirdCull.ps1') -Background -Restart
