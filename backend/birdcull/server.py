@@ -283,6 +283,7 @@ def health() -> JSONResponse:
         "yolo_ready": DEFAULT_YOLO_MODEL.exists(),
         "keypoint_ready": DEFAULT_KEYPOINT_MODEL.exists(),
         "flight_ready": DEFAULT_FLIGHT_MODEL.exists(),
+        "species_ready": _pipeline.species.available,
         "models_loaded": _pipeline.has_loaded_models,
         "default_vlm": DEFAULT_VLM_MODEL,
     }

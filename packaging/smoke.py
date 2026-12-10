@@ -1,4 +1,4 @@
-"""Exercise the installed service and all three downloaded standard models."""
+"""Exercise the installed service, the three standard models and the species model."""
 import os
 import tempfile
 import time
@@ -17,7 +17,7 @@ def main() -> None:
         Image.new("RGB", (640, 480), (120, 160, 200)).save(photo)
         health = client.get("/health").json()
         assert health["version"] == __version__, health
-        assert all(health[f"{model}_ready"] for model in ("yolo", "keypoint", "flight")), health
+        assert all(health[f"{model}_ready"] for model in ("yolo", "keypoint", "flight", "species")), health
         for route in ("/", "/monitor"):
             assert client.get(route).is_success, route
         assert client.get("/thumb", params={"path": str(photo)}).headers["content-type"] == "image/jpeg"
@@ -40,6 +40,14 @@ def main() -> None:
         detector._load_flight_model()
         assert detector._kp_model is not None
         assert detector._flight_model is not None
+
+        # Species model: load the bundled BioCLIP 2 image tower and classify a crop end to end.
+        import numpy as np
+
+        from birdcull.species_id import SpeciesIdentifier
+
+        guesses = SpeciesIdentifier().identify(np.full((180, 240, 3), 128, dtype=np.uint8))
+        assert len(guesses) == 3 and 0.0 < guesses[0].prob <= 1.0, guesses
         print(f"BirdCull {__version__} smoke test passed ({os.name})")
 
 
