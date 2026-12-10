@@ -32,6 +32,7 @@ def test_offline_payload_in_place_runtime_skips_python_copy(tmp_path: Path, monk
         ("DEFAULT_YOLO_MODEL", "YOLO_MODEL_SHA256", "yolo11l-seg.pt"),
         ("DEFAULT_KEYPOINT_MODEL", "KEYPOINT_MODEL_SHA256", "cub200_keypoint_resnet50_slim.pth"),
         ("DEFAULT_FLIGHT_MODEL", "FLIGHT_MODEL_SHA256", "superFlier_efficientnet.pth"),
+        ("DEFAULT_SPECIES_MODEL", "SPECIES_MODEL_SHA256", "bioclip2_visual_fp16.safetensors"),
     ):
         content = f"fake-{fname}".encode("utf-8")
         (models_src / fname).write_bytes(content)
