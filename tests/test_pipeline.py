@@ -331,3 +331,32 @@ def test_job_poll_tail_returns_recent_rows_and_full_counts(monkeypatch):
         assert len(client.get(f"/jobs/{job_id}").json()["partial_results"]) == 10
     finally:
         release.set()
+
+
+def test_size_compensation_never_zeroes_measurable_bird():
+    # A 24px head used to lose ~220 points and read as sharpness 0
+    assert size_compensation(200.0, 24) >= 200.0 * 0.6 - 1e-6
+    assert size_compensation(800.0, 24) < 800.0
+
+
+def test_primary_bird_prefers_sharp_subject_over_confident_blurry_bird():
+    from birdcull.stage1_detector import COCO_BIRD_CLASS, COCO_KITE_CLASS, select_primary_bird
+
+    rng = np.random.default_rng(0)
+    rgb = np.full((800, 1200, 3), 150, dtype=np.uint8)
+    # Sharp, detailed falcon (small, labelled "kite" by YOLO) on the left
+    rgb[300:400, 100:220] = rng.integers(0, 255, size=(100, 120, 3), dtype=np.uint8)
+    # Larger, out-of-focus magpie with higher confidence on the right
+    blob = rng.integers(0, 255, size=(220, 260, 3), dtype=np.uint8)
+    rgb[400:620, 800:1060] = cv2.GaussianBlur(blob, (0, 0), 8)
+
+    boxes = np.array([[800, 400, 1060, 620], [100, 300, 220, 400]], dtype=np.float32)
+    confs = np.array([0.82, 0.55], dtype=np.float32)
+    classes = np.array([COCO_BIRD_CLASS, COCO_KITE_CLASS])
+    assert select_primary_bird(rgb, boxes, confs, classes) == 1
+
+    # With equally sharp birds, confidence and size still decide
+    rgb2 = np.full((800, 1200, 3), 150, dtype=np.uint8)
+    rgb2[300:400, 100:220] = rng.integers(0, 255, size=(100, 120, 3), dtype=np.uint8)
+    rgb2[400:620, 800:1060] = rng.integers(0, 255, size=(220, 260, 3), dtype=np.uint8)
+    assert select_primary_bird(rgb2, boxes, confs, classes) == 0

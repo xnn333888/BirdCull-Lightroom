@@ -31,6 +31,15 @@ INTEL_MAC = sys.platform == "darwin" and platform.machine() == "x86_64"
 
 # COCO class ID for bird
 COCO_BIRD_CLASS = 14
+# COCO-trained YOLO often labels raptors soaring against open sky as "kite" (33) or even
+# "airplane" (4) instead of "bird", which made them invisible to a bird-only filter.
+COCO_KITE_CLASS = 33
+COCO_AIRPLANE_CLASS = 4
+DETECT_CLASSES = [COCO_BIRD_CLASS, COCO_KITE_CLASS, COCO_AIRPLANE_CLASS]
+# Confidence multiplier for bird-like detections that came in under a non-bird label
+CLASS_CONF_SCALE = {COCO_BIRD_CLASS: 1.0, COCO_KITE_CLASS: 0.85, COCO_AIRPLANE_CLASS: 0.7}
+# How many top detections get a sharpness check when choosing the primary subject
+PRIMARY_CANDIDATES = 4
 
 # Calibrated sharpness constants (adapted from SuperPicky's controlled rescaling & ISO studies)
 SHARP_MIN_VAL = 100.0
@@ -50,15 +59,25 @@ def iso_sharpness_factor(iso_value: Optional[int | float]) -> float:
     return max(ISO_MIN_FACTOR, 1.0 - penalty)
 
 
+SIZE_COMP_MAX_FRACTION = 0.4
+
+
 def size_compensation(score: float, roi_side: int) -> float:
-    """Subtract geometric Tenengrad density inflation for small ROIs (<300px)."""
+    """Subtract geometric Tenengrad density inflation for small ROIs (<300px).
+
+    The penalty is capped at 40% of the score: an uncapped log penalty (up to ~220 for a 24px head)
+    used to wipe out distant birds entirely and report a misleading sharpness of 0.
+    """
     if SIZE_COMP_K <= 0 or roi_side <= 0 or roi_side >= SIZE_COMP_REF:
         return score
     penalty = SIZE_COMP_K * math.log(SIZE_COMP_REF / float(roi_side))
+    penalty = min(penalty, score * SIZE_COMP_MAX_FRACTION)
     return max(0.0, score - penalty)
 
 
-def compute_tenengrad_sharpness(rgb: np.ndarray, mask: Optional[np.ndarray] = None) -> float:
+def compute_tenengrad_sharpness(
+    rgb: np.ndarray, mask: Optional[np.ndarray] = None, size_comp: bool = True
+) -> float:
     """Compute log-normalized, size-compensated Tenengrad sharpness (0-1000) within mask."""
     if rgb is None or rgb.size == 0:
         return 0.0
@@ -93,7 +112,7 @@ def compute_tenengrad_sharpness(rgb: np.ndarray, mask: Optional[np.ndarray] = No
             math.log(SHARP_MAX_VAL) - math.log(SHARP_MIN_VAL)
         ) * 1000.0
 
-    return size_compensation(score, roi_side)
+    return size_compensation(score, roi_side) if size_comp else score
 
 
 def classify_sharpness_tier(sharpness: float, bird_detected: bool) -> str:
@@ -251,6 +270,51 @@ def letterbox_mask_to_image(mask: np.ndarray, img_w: int, img_h: int) -> np.ndar
         mask = mask[top:bottom, left:right]
     binary = (mask > 0.5).astype(np.uint8) * 255
     return cv2.resize(binary, (img_w, img_h), interpolation=cv2.INTER_NEAREST)
+
+
+def select_primary_bird(
+    rgb: np.ndarray,
+    boxes_xyxy: np.ndarray,
+    confs: np.ndarray,
+    class_ids: Optional[np.ndarray] = None,
+    mask_fn=None,
+    max_candidates: int = PRIMARY_CANDIDATES,
+) -> int:
+    """Pick the photographer's intended subject among several detected birds.
+
+    Confidence alone favoured whichever bird YOLO found most "bird-like" (e.g. a perched magpie
+    over a falcon), so the top candidates are also weighed by how sharp they are: the bird the
+    photographer focused on is almost always the sharpest one.
+    `mask_fn(i)` returns the full-size uint8 mask for detection i, or None.
+    """
+    n = len(boxes_xyxy)
+    if n <= 1:
+        return 0
+    img_h, img_w = rgb.shape[:2]
+    img_area = float(img_h * img_w)
+
+    eff_conf = np.asarray(confs, dtype=np.float64).copy()
+    if class_ids is not None:
+        for i, c in enumerate(class_ids):
+            eff_conf[i] *= CLASS_CONF_SCALE.get(int(c), 0.7)
+
+    order = np.argsort(-eff_conf)[:max_candidates]
+    best_idx, best_priority = int(order[0]), -1.0
+    for i in order:
+        x1, y1, x2, y2 = [int(round(float(v))) for v in boxes_xyxy[i]]
+        x1, y1 = max(0, min(x1, img_w - 1)), max(0, min(y1, img_h - 1))
+        x2, y2 = max(x1 + 1, min(x2, img_w)), max(y1 + 1, min(y2, img_h))
+        area_ratio = max(1e-6, (x2 - x1) * (y2 - y1) / img_area)
+        crop = rgb[y1:y2, x1:x2]
+        mask = mask_fn(int(i)) if mask_fn is not None else None
+        seg = mask[y1:y2, x1:x2] if mask is not None else None
+        if seg is not None and cv2.countNonZero(seg) < 25:
+            seg = None
+        sharp = compute_tenengrad_sharpness(crop, seg, size_comp=False)
+        priority = float(eff_conf[i]) * (area_ratio ** 0.2) * (0.25 + sharp / 1000.0)
+        if priority > best_priority:
+            best_priority, best_idx = priority, int(i)
+    return best_idx
 
 
 def _get_torch_device() -> str:
@@ -475,7 +539,8 @@ class Stage1Detector:
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         preds = self._yolo.predict(
             source=bgr,
-            classes=[COCO_BIRD_CLASS],
+            classes=DETECT_CLASSES,
+            agnostic_nms=True,
             conf=conf_threshold,
             imgsz=640,
             device=self.device,
@@ -486,7 +551,8 @@ class Stage1Detector:
         if not preds or preds[0].boxes is None or len(preds[0].boxes) == 0:
             preds = self._yolo.predict(
                 source=bgr,
-                classes=[COCO_BIRD_CLASS],
+                classes=DETECT_CLASSES,
+                agnostic_nms=True,
                 conf=max(0.14, conf_threshold - 0.04),
                 imgsz=1024,
                 device=self.device,
@@ -505,18 +571,22 @@ class Stage1Detector:
         boxes_xyxy = pred.boxes.xyxy.cpu().numpy()
         confs = pred.boxes.conf.cpu().numpy()
 
-        # Pick primary bird prioritizing confidence so blurry foliage false positives lose to crisp birds
-        best_idx = 0
-        best_priority = -1.0
+        class_ids = pred.boxes.cls.cpu().numpy() if pred.boxes.cls is not None else None
         img_area = float(img_h * img_w)
-        for i, (box, conf) in enumerate(zip(boxes_xyxy, confs)):
-            bw = max(1.0, float(box[2] - box[0]))
-            bh = max(1.0, float(box[3] - box[1]))
-            area_ratio = (bw * bh) / img_area
-            priority = (float(conf) ** 2.5) * (max(area_ratio, 1e-6) ** 0.25)
-            if priority > best_priority:
-                best_priority = priority
-                best_idx = i
+
+        mask_cache: dict[int, Optional[np.ndarray]] = {}
+
+        def _mask_for(i: int) -> Optional[np.ndarray]:
+            if i not in mask_cache:
+                if pred.masks is not None and i < len(pred.masks.data):
+                    m = pred.masks.data[i].float().cpu().numpy()
+                    mask_cache[i] = letterbox_mask_to_image(m, img_w, img_h)
+                else:
+                    mask_cache[i] = None
+            return mask_cache[i]
+
+        # Pick the primary subject: confidence x size x sharpness (the focused bird wins)
+        best_idx = select_primary_bird(rgb, boxes_xyxy, confs, class_ids, _mask_for)
 
         x1, y1, x2, y2 = [int(round(v)) for v in boxes_xyxy[best_idx]]
         x1 = max(0, min(x1, img_w - 1))
@@ -529,10 +599,8 @@ class Stage1Detector:
 
         full_mask: Optional[np.ndarray] = None
         seg_crop: Optional[np.ndarray] = None
-        if pred.masks is not None and best_idx < len(pred.masks.data):
-            # Only transfer the primary bird's mask off the GPU
-            best_mask = pred.masks.data[best_idx].float().cpu().numpy()
-            full_mask = letterbox_mask_to_image(best_mask, img_w, img_h)
+        full_mask = _mask_for(best_idx)
+        if full_mask is not None:
             seg_crop = full_mask[y1:y2, x1:x2]
 
         # Keypoint & head sharpness + fast head orientation
@@ -556,7 +624,8 @@ class Stage1Detector:
                 rgb, bird_crop, seg_crop, (x1, y1, x2, y2), need_head_crop=need_head_crop
             )
         else:
-            raw_sharp = compute_tenengrad_sharpness(bird_crop, seg_crop)
+            seg_ok = seg_crop if seg_crop is not None and cv2.countNonZero(seg_crop) >= 25 else None
+            raw_sharp = compute_tenengrad_sharpness(bird_crop, seg_ok)
             head_bbox_full = [x1, y1, x2, y2]
             if need_head_crop:
                 head_crop = self._expand_crop(rgb, x1, y1, x2, y2, pad_ratio=0.12)
@@ -658,14 +727,25 @@ class Stage1Detector:
 
         circle_mask = np.zeros((ch, cw), dtype=np.uint8)
         cv2.circle(circle_mask, eye_px, radius, 255, -1)
-        if seg_crop is not None and seg_crop.shape[:2] == (ch, cw):
+        has_seg = seg_crop is not None and seg_crop.shape[:2] == (ch, cw) and cv2.countNonZero(seg_crop) >= 25
+        head_on_bird = 1.0
+        if has_seg:
             head_mask = cv2.bitwise_and(circle_mask, seg_crop)
-            if cv2.countNonZero(head_mask) < 25:
+            head_px = cv2.countNonZero(head_mask)
+            head_on_bird = head_px / float(max(1, cv2.countNonZero(circle_mask)))
+            if head_px < 25:
                 head_mask = circle_mask
         else:
             head_mask = circle_mask
 
         raw_sharp = compute_tenengrad_sharpness(bird_crop, head_mask) * low_vis_penalty
+
+        # The CUB-200 keypoint model is trained on perched birds; on flying raptors, backs or odd
+        # angles it can place the "eye" on sky/background, which used to report sharpness ~0 for a
+        # perfectly sharp bird. When the head estimate is unreliable, fall back to the bird's body.
+        if has_seg and (visible_eye is None or head_on_bird < 0.3):
+            body_sharp = compute_tenengrad_sharpness(bird_crop, seg_crop) * 0.85
+            raw_sharp = max(raw_sharp, body_sharp)
 
         cx = x1 + eye_px[0]
         cy = y1 + eye_px[1]
