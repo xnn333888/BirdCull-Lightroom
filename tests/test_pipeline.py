@@ -260,3 +260,74 @@ def test_fastapi_health_and_job_lifecycle(tmp_path: Path):
     assert job_id in mon_resp.text
     assert "BirdCull 实时筛片监控" in mon_resp.text
 
+
+
+def test_letterbox_mask_maps_back_without_padding_shift():
+    from birdcull.stage1_detector import letterbox_mask_to_image
+
+    # 1200x800 photo at imgsz=640 -> 640x427 content letterboxed into a 448x640 mask (~10px pad top/bottom)
+    img_w, img_h = 1200, 800
+    mask = np.zeros((448, 640), dtype=np.float32)
+    gain = 640 / 1200
+    pad_y = (448 - img_h * gain) / 2
+    # Bird occupies rows 600..780 of the photo (near the bottom edge, where shifts are largest)
+    y1, y2 = int(round(600 * gain + pad_y)), int(round(780 * gain + pad_y))
+    mask[y1:y2, 100:200] = 1.0
+
+    full = letterbox_mask_to_image(mask, img_w, img_h)
+    assert full.shape == (img_h, img_w)
+    rows = np.where(full.any(axis=1))[0]
+    assert abs(int(rows[0]) - 600) <= 3
+    assert abs(int(rows[-1]) - 779) <= 3
+
+    # Masks that already match the photo size (retina_masks) pass through unchanged
+    same = np.zeros((img_h, img_w), dtype=np.float32)
+    same[10:20, 30:40] = 1.0
+    assert np.array_equal(letterbox_mask_to_image(same, img_w, img_h) > 0, same > 0)
+
+
+def test_vlm_cache_keeps_small_overview():
+    from birdcull.pipeline import VLM_CACHE_LONG_SIDE, _shrink_for_vlm_cache
+
+    big = np.zeros((1365, 2048, 3), dtype=np.uint8)
+    small = _shrink_for_vlm_cache(big)
+    assert max(small.shape[:2]) == VLM_CACHE_LONG_SIDE
+    tiny = np.zeros((300, 400, 3), dtype=np.uint8)
+    assert _shrink_for_vlm_cache(tiny) is tiny
+
+
+def test_job_poll_tail_returns_recent_rows_and_full_counts(monkeypatch):
+    import threading
+    from fastapi.testclient import TestClient
+    from birdcull import server
+
+    release = threading.Event()
+
+    def fake_run_batch(paths, config=None, progress_cb=None, cancel_check=None, item_cb=None):
+        results = []
+        for i, p in enumerate(paths):
+            r = PhotoCullResult(path=p, filename=Path(p).name, pick_status=-1 if i % 2 else 0)
+            item_cb(p, r)
+            results.append(r)
+        release.wait(5)
+        return results
+
+    monkeypatch.setattr(server._pipeline, "run_batch", fake_run_batch)
+    client = TestClient(server.app)
+    paths = [f"/photos/IMG_{i:04d}.JPG" for i in range(10)]
+    job_id = client.post("/jobs", json={"paths": paths}).json()["job_id"]
+    try:
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            d = client.get(f"/jobs/{job_id}", params={"tail": 3}).json()
+            if d["partial_scanned"] == 10:
+                break
+            time.sleep(0.02)
+        assert d["partial_scanned"] == 10
+        assert d["partial_rejected"] == 5
+        assert [r["filename"] for r in d["partial_results"]] == ["IMG_0007.JPG", "IMG_0008.JPG", "IMG_0009.JPG"]
+        assert len(client.get(f"/jobs/{job_id}").json()["partial_results"]) == 10
+    finally:
+        release.set()

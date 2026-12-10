@@ -289,11 +289,13 @@ local function buildFinalLogText(results, filterMode)
     return table.concat(lines, '\n\n')
 end
 
+local LIVE_LOG_ROWS = 60
+
 local function buildLiveLogText(partialResults)
     local lines = {}
     -- Show newest processed photo first so the user always sees live progress without scrolling
     local count = #partialResults
-    local startIdx = math.max(1, count - 60)
+    local startIdx = math.max(1, count - LIVE_LOG_ROWS + 1)
     for i = count, startIdx, -1 do
         local r = partialResults[i]
         local tag = (r.pick_status == -1) and '【排除】' or '【已扫】'
@@ -470,7 +472,9 @@ local function runCullWorkflow()
                             { { field = 'Content-Type', value = 'application/json' } }, 'POST', 5)
                     end
 
-                    local pollBody = LrHttp.get(cfg.serverUrl .. '/jobs/' .. jobId, {}, 15)
+                    -- Only fetch the newest rows for the live log; server sends full counts separately.
+                    -- (Fetching every partial result on each poll grows quadratically with batch size.)
+                    local pollBody = LrHttp.get(cfg.serverUrl .. '/jobs/' .. jobId .. '?tail=' .. LIVE_LOG_ROWS, {}, 15)
                     if not pollBody then
                         mProps.isRunning = false
                         mProps.statusTitle = '与本地引擎断开连接'
@@ -517,11 +521,16 @@ local function runCullWorkflow()
                     mProps.progressLine = string.format('进度：%d%%  |  已耗时 %.1f 秒%s', pct, elapsed, etaStr)
 
                     local partial = data.partial_results or {}
-                    local pRej, pOther = 0, 0
-                    for _, item in ipairs(partial) do
-                        if item.pick_status == -1 then pRej = pRej + 1 else pOther = pOther + 1 end
+                    local pScanned = tonumber(data.partial_scanned)
+                    local pRej = tonumber(data.partial_rejected)
+                    if not pScanned or not pRej then
+                        pScanned, pRej = #partial, 0
+                        for _, item in ipairs(partial) do
+                            if item.pick_status == -1 then pRej = pRej + 1 end
+                        end
                     end
-                    mProps.statsLine = string.format('已扫描：%d 张   |   清晰候选：%d 张   |   初筛排除：%d 张', #partial, pOther, pRej)
+                    local pOther = math.max(0, pScanned - pRej)
+                    mProps.statsLine = string.format('已扫描：%d 张   |   清晰候选：%d 张   |   初筛排除：%d 张', pScanned, pOther, pRej)
                     mProps.logText = buildLiveLogText(partial)
 
                     LrTasks.sleep(0.45)

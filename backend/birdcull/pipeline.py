@@ -7,6 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, List, Optional
 
+import cv2
+import numpy as np
+
 from .burst_grouper import BurstItem, group_bursts
 from .config import CullConfig, PhotoCullResult
 from .image_io import PhotoData, load_photo
@@ -20,6 +23,23 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[int, int, str, str], None]
 ItemCallback = Callable[[str, Optional[PhotoCullResult]], None]
 CancelCheck = Callable[[], bool]
+
+
+# Stage 2 VLM only looks at a ~560px overview, so keep a small copy instead of the 2048px preview
+VLM_CACHE_LONG_SIDE = 768
+
+
+def _shrink_for_vlm_cache(rgb: np.ndarray, max_side: int = VLM_CACHE_LONG_SIDE) -> np.ndarray:
+    h, w = rgb.shape[:2]
+    long_side = max(h, w)
+    if long_side <= max_side:
+        return rgb
+    scale = max_side / float(long_side)
+    return cv2.resize(
+        rgb,
+        (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+        interpolation=cv2.INTER_AREA,
+    )
 
 
 class BirdCullPipeline:
@@ -84,7 +104,8 @@ class BirdCullPipeline:
         use_vlm = cfg.mode in ("deep", "full")
         total = len(paths)
         results: List[PhotoCullResult] = []
-        loaded_cache: dict[int, tuple[PhotoData, Optional[object]]] = {}
+        # idx -> (path, downscaled overview RGB, head crop) for Stage 2 candidates
+        loaded_cache: dict[int, tuple[Path, np.ndarray, Optional[np.ndarray]]] = {}
         burst_items: List[BurstItem] = []
 
         # --- Pass 1: Concurrent RAW/JPEG prefetch + Fast GPU All-in-One Analysis ---
@@ -147,7 +168,7 @@ class BirdCullPipeline:
                         and res.stage1.head_sharpness >= cfg.stage1_min_sharpness_for_vlm
                     ):
                         res.stage1.passed_to_vlm = True
-                        loaded_cache[idx] = (photo, s1_out.head_crop)
+                        loaded_cache[idx] = (p, _shrink_for_vlm_cache(photo.rgb), s1_out.head_crop)
                         res.decision_reason = (
                             f"初筛通过（{res.stage1.sharpness_tier} {res.stage1.head_sharpness:.0f} · "
                             f"{res.stage1.head_angle_fast}），等待深度精评..."
@@ -209,28 +230,28 @@ class BirdCullPipeline:
                     logger.info("Batch cancelled during Stage 2 at %d/%d", c_i, cand_total)
                     break
 
-                photo, head_crop = loaded_cache[idx]
+                photo_path, overview_rgb, head_crop = loaded_cache[idx]
                 if item_cb:
-                    item_cb(str(photo.path), None)
+                    item_cb(str(photo_path), None)
                 if progress_cb:
                     progress_cb(
                         c_i,
                         cand_total,
                         "stage2",
-                        f"深度 AI 精评 ({c_i}/{cand_total}): {photo.path.name}",
+                        f"深度 AI 精评 ({c_i}/{cand_total}): {photo_path.name}",
                     )
                 try:
-                    results[idx].stage2 = vlm.evaluate(photo.rgb, head_crop)
+                    results[idx].stage2 = vlm.evaluate(overview_rgb, head_crop)
                     s2 = results[idx].stage2
                     results[idx].decision_reason = (
                         f"深度精评完成：{s2.head_angle} · {s2.pose} · "
                         f"构图{s2.composition_score:.0f}/背景{s2.background_score:.0f}/美感{s2.aesthetic_score:.0f}"
                     )
                 except Exception as exc:
-                    logger.exception("Stage 2 VLM failed on %s", photo.path)
+                    logger.exception("Stage 2 VLM failed on %s", photo_path)
                     results[idx].stage2.summary = f"VLM 跳过: {exc}"
                 if item_cb:
-                    item_cb(str(photo.path), results[idx])
+                    item_cb(str(photo_path), results[idx])
 
             loaded_cache.clear()
 

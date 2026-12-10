@@ -98,6 +98,7 @@ class JobState:
 
 
 _jobs: Dict[str, JobState] = {}
+MAX_FINISHED_JOBS = 20  # Keep memory bounded on long-running servers
 _latest_job_id: Optional[str] = None
 _jobs_lock = threading.Lock()
 
@@ -125,6 +126,8 @@ def _run_job(job_id: str, paths: List[str], config: CullConfig) -> None:
             j.current_photo_path = photo_path
             j.current_photo_name = Path(photo_path).name
             if item_res is not None:
+                # Re-insert so the dict stays ordered by most recent update (Stage 2 revisits photos)
+                j.partial_results.pop(photo_path, None)
                 j.partial_results[photo_path] = item_res
 
     def is_cancelled() -> bool:
@@ -286,6 +289,12 @@ def health() -> JSONResponse:
     return JSONResponse(content=payload)
 
 
+def _prune_finished_jobs_locked() -> None:
+    finished = [jid for jid, j in _jobs.items() if j.finished_at is not None]
+    for jid in finished[: max(0, len(finished) - MAX_FINISHED_JOBS)]:
+        _jobs.pop(jid, None)
+
+
 @app.post("/jobs")
 def create_job(req: JobRequest) -> JSONResponse:
     global _latest_job_id
@@ -294,6 +303,7 @@ def create_job(req: JobRequest) -> JSONResponse:
     job_id = uuid.uuid4().hex[:12]
     job = JobState(job_id=job_id, total=len(req.paths))
     with _jobs_lock:
+        _prune_finished_jobs_locked()
         _jobs[job_id] = job
         _latest_job_id = job_id
 
@@ -307,12 +317,25 @@ def create_job(req: JobRequest) -> JSONResponse:
 
 
 @app.get("/jobs/{job_id}")
-def get_job(job_id: str) -> JSONResponse:
+def get_job(
+    job_id: str,
+    tail: Optional[int] = Query(
+        None,
+        ge=0,
+        description="Only return the N most recently updated partial results (counts stay complete).",
+    ),
+) -> JSONResponse:
     with _jobs_lock:
         job = _jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
         end_ts = job.finished_at if job.finished_at is not None else time.monotonic()
+        running = job.status in ("queued", "running")
+        partial: List[PhotoCullResult] = list(job.partial_results.values()) if running else []
+        partial_rejected = sum(1 for r in partial if r.pick_status == -1)
+        partial_scanned = len(partial)
+        if tail is not None:
+            partial = partial[-tail:] if tail else []
         payload = {
             "job_id": job.job_id,
             "status": job.status,
@@ -324,9 +347,9 @@ def get_job(job_id: str) -> JSONResponse:
             "current_photo_name": job.current_photo_name,
             "elapsed_seconds": round(max(0.0, end_ts - job.started_at), 1),
             "error": job.error,
-            "partial_results": [r.model_dump() for r in job.partial_results.values()]
-            if job.status in ("queued", "running")
-            else [],
+            "partial_scanned": partial_scanned,
+            "partial_rejected": partial_rejected,
+            "partial_results": [r.model_dump() for r in partial],
             "results": [r.model_dump() for r in job.results] if job.status in ("done", "cancelled") else [],
         }
     return JSONResponse(content=payload)

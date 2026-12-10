@@ -234,6 +234,25 @@ def compute_framing_score(
     return round(max(1.0, min(10.0, size_s - clip_pen + comp_bonus)), 1)
 
 
+def letterbox_mask_to_image(mask: np.ndarray, img_w: int, img_h: int) -> np.ndarray:
+    """Map an Ultralytics mask (letterboxed inference shape) back onto the original image as uint8 0/255.
+
+    Non-retina YOLO-seg masks are returned at the padded network input size (e.g. 448x640 for a
+    3:2 photo at imgsz=640). Stretching that straight to the photo size would shift the mask by the
+    padding, so crop the centered letterbox padding first (same rounding as ultralytics scale_image).
+    """
+    mh, mw = mask.shape[:2]
+    gain = min(mh / float(img_h), mw / float(img_w))
+    pad_x = (mw - img_w * gain) / 2.0
+    pad_y = (mh - img_h * gain) / 2.0
+    top, left = int(round(pad_y - 0.1)), int(round(pad_x - 0.1))
+    bottom, right = mh - int(round(pad_y + 0.1)), mw - int(round(pad_x + 0.1))
+    if bottom > top and right > left:
+        mask = mask[top:bottom, left:right]
+    binary = (mask > 0.5).astype(np.uint8) * 255
+    return cv2.resize(binary, (img_w, img_h), interpolation=cv2.INTER_NEAREST)
+
+
 def _get_torch_device() -> str:
     import torch
 
@@ -485,7 +504,6 @@ class Stage1Detector:
         pred = preds[0]
         boxes_xyxy = pred.boxes.xyxy.cpu().numpy()
         confs = pred.boxes.conf.cpu().numpy()
-        masks_data = pred.masks.data.cpu().numpy() if pred.masks is not None else None
 
         # Pick primary bird prioritizing confidence so blurry foliage false positives lose to crisp birds
         best_idx = 0
@@ -511,12 +529,10 @@ class Stage1Detector:
 
         full_mask: Optional[np.ndarray] = None
         seg_crop: Optional[np.ndarray] = None
-        if masks_data is not None and best_idx < len(masks_data):
-            full_mask = cv2.resize(
-                (masks_data[best_idx] > 0.5).astype(np.uint8) * 255,
-                (img_w, img_h),
-                interpolation=cv2.INTER_NEAREST,
-            )
+        if pred.masks is not None and best_idx < len(pred.masks.data):
+            # Only transfer the primary bird's mask off the GPU
+            best_mask = pred.masks.data[best_idx].float().cpu().numpy()
+            full_mask = letterbox_mask_to_image(best_mask, img_w, img_h)
             seg_crop = full_mask[y1:y2, x1:x2]
 
         # Keypoint & head sharpness + fast head orientation
