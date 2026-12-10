@@ -14,7 +14,8 @@ import numpy as np
 from .burst_grouper import BurstItem, group_bursts
 from .config import CullConfig, PhotoCullResult
 from .image_io import PhotoData, load_photo
-from .scorer import finalize_batch_rankings
+from .scorer import build_keywords, finalize_batch_rankings
+from .species_id import SpeciesIdentifier
 from .stage1_detector import Stage1Detector
 from .stage2_vlm import Stage2VLMEvaluator
 from .xmp_writer import write_xmp_sidecar
@@ -54,6 +55,7 @@ class BirdCullPipeline:
 
     def __init__(self):
         self.stage1 = Stage1Detector()
+        self.species = SpeciesIdentifier(device=self.stage1.device)
         self._vlm_evaluators: dict[str, Stage2VLMEvaluator] = {}
 
     def _get_vlm(self, model_id: str) -> Stage2VLMEvaluator:
@@ -67,6 +69,7 @@ class BirdCullPipeline:
             self.stage1._yolo is not None
             or self.stage1._kp_model is not None
             or self.stage1._flight_model is not None
+            or self.species.loaded
             or any(ev._model is not None for ev in self._vlm_evaluators.values())
         )
 
@@ -82,6 +85,7 @@ class BirdCullPipeline:
         self.stage1._kp_checked = False
         self.stage1._flight_model = None
         self.stage1._flight_checked = False
+        self.species.unload()
         self.stage1.release_gpu_cache()
 
         had_vlm = any(ev._model is not None for ev in self._vlm_evaluators.values())
@@ -268,6 +272,10 @@ class BirdCullPipeline:
         # --- Pass 4: Final Burst-Relative Ranking & Explicit Reasons ---
         finalize_batch_rankings(results, cfg)
 
+        # --- Pass 4b: Species identification, once per burst on its best frame ---
+        if cfg.identify_species and not (cancel_check and cancel_check()):
+            self._identify_species(results, progress_cb, cancel_check, item_cb)
+
         # --- Pass 5: Optional XMP Sidecar Writing ---
         if cfg.write_xmp:
             for r in results:
@@ -278,3 +286,63 @@ class BirdCullPipeline:
                         logger.warning("Failed to write XMP for %s: %s", r.path, exc)
 
         return results
+
+    def _identify_species(
+        self,
+        results: List[PhotoCullResult],
+        progress_cb: Optional[ProgressCallback],
+        cancel_check: Optional[CancelCheck],
+        item_cb: Optional[ItemCallback],
+    ) -> None:
+        if not self.species.available:
+            logger.info("Species model not installed; skipping species identification.")
+            return
+
+        groups: dict[str, List[PhotoCullResult]] = {}
+        for r in results:
+            if r.error or not r.stage1.bird_detected or not r.stage1.bbox:
+                continue
+            groups.setdefault(r.burst_id or r.path, []).append(r)
+        if not groups:
+            return
+        reps = [(min(g, key=lambda x: x.burst_rank), g) for g in groups.values()]
+
+        total = len(reps)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            nxt = pool.submit(load_photo, reps[0][0].path)
+            for n, (rep, members) in enumerate(reps, start=1):
+                if cancel_check and cancel_check():
+                    logger.info("Batch cancelled during species identification at %d/%d", n, total)
+                    nxt.cancel()
+                    return
+                if progress_cb:
+                    progress_cb(n, total, "species", f"识别鸟种 ({n}/{total}): {rep.filename}")
+                fut = nxt
+                if n < total:
+                    nxt = pool.submit(load_photo, reps[n][0].path)
+                try:
+                    photo = fut.result()
+                    guesses = self.species.identify(species_crop(photo.rgb, rep.stage1.bbox))
+                except Exception as exc:
+                    logger.warning("Species identification failed on %s: %s", rep.path, exc)
+                    continue
+                if not guesses:
+                    continue
+                top = guesses[0]
+                candidates = [f"{g.zh} {g.prob * 100:.0f}%" for g in guesses]
+                for m in members:
+                    m.species_zh = top.zh
+                    m.species_latin = top.latin
+                    m.species_confidence = top.prob
+                    m.species_candidates = candidates
+                    m.keywords = build_keywords(m)
+                if item_cb:
+                    item_cb(rep.path, rep)
+
+
+def species_crop(rgb: np.ndarray, bbox: List[int], pad_ratio: float = 0.1) -> np.ndarray:
+    """Bird box plus a little context (BioCLIP was trained on whole-organism photos)."""
+    h, w = rgb.shape[:2]
+    x1, y1, x2, y2 = bbox
+    pw, ph = int((x2 - x1) * pad_ratio), int((y2 - y1) * pad_ratio)
+    return rgb[max(0, y1 - ph) : min(h, y2 + ph), max(0, x1 - pw) : min(w, x2 + pw)]

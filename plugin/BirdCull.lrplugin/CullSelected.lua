@@ -39,6 +39,7 @@ local function getPrefs()
     if prefs.applyPickFlag == nil then prefs.applyPickFlag = true end
     if prefs.applyKeywords == nil then prefs.applyKeywords = true end
     if prefs.writeXmp == nil then prefs.writeXmp = false end
+    if prefs.identifySpecies == nil then prefs.identifySpecies = true end
     return prefs
 end
 
@@ -59,6 +60,7 @@ local function showConfigDialog(photoCount, prefs)
         props.applyPickFlag = prefs.applyPickFlag ~= false
         props.applyKeywords = prefs.applyKeywords ~= false
         props.writeXmp = prefs.writeXmp == true
+        props.identifySpecies = prefs.identifySpecies ~= false
 
         local estStandardMin = math.max(0.1, (photoCount * 0.25) / 60.0)
         local estHint = string.format('已选中 %d 张照片 · 标准高速模式预计约 %.1f 分钟（全程离线，不改原片）', photoCount, estStandardMin)
@@ -86,6 +88,13 @@ local function showConfigDialog(photoCount, prefs)
                             { title = '精细筛片（更准 · 多尺度找小鸟 + 原图分辨率比鸟眼锐度，约慢 3～5 倍）', value = 'precise' },
                             { title = '深度 AI 精评（加跑本地大模型写细评，较慢，仅建议用于 30 张以内决赛片）', value = 'deep' },
                         },
+                    },
+                },
+                f:row {
+                    f:static_text { title = '识别鸟种:', width = 95, alignment = 'right' },
+                    f:checkbox {
+                        title = '识别鸟种（中国鸟类名录，离线）并写入「鸟类筛片 > 鸟种」关键词',
+                        value = LrView.bind 'identifySpecies',
                     },
                 },
                 f:row {
@@ -137,6 +146,7 @@ local function showConfigDialog(photoCount, prefs)
             prefs.applyPickFlag = props.applyPickFlag
             prefs.applyKeywords = props.applyKeywords
             prefs.writeXmp = props.writeXmp
+            prefs.identifySpecies = props.identifySpecies
 
             cfg = {
                 serverUrl = (prefs.serverUrl or DEFAULT_SERVER_URL):gsub('/+$', ''),
@@ -149,6 +159,7 @@ local function showConfigDialog(photoCount, prefs)
                 applyPickFlag = props.applyPickFlag,
                 applyKeywords = props.applyKeywords,
                 write_xmp = props.writeXmp,
+                identify_species = props.identifySpecies,
             }
         end
     end)
@@ -210,6 +221,15 @@ local function applyResultsToCatalog(catalog, photoByPath, results, cfg, onProgr
                                 photo:setPropertyForPlugin(_PLUGIN, 'bc_pose', tostring(effectivePose(item)))
                                 photo:setPropertyForPlugin(_PLUGIN, 'bc_burst',
                                     string.format('%s (#%d/%d)', tostring(item.burst_id or ''), item.burst_rank or 1, item.burst_size or 1))
+                                local species = ''
+                                if item.species_zh and item.species_zh ~= '' then
+                                    species = string.format('%s (%.0f%%)', item.species_zh, (tonumber(item.species_confidence) or 0) * 100)
+                                    local alts = item.species_candidates or {}
+                                    if #alts > 1 then
+                                        species = species .. ' · 次选：' .. table.concat(alts, '，', 2)
+                                    end
+                                end
+                                photo:setPropertyForPlugin(_PLUGIN, 'bc_species', species)
                                 photo:setPropertyForPlugin(_PLUGIN, 'bc_summary',
                                     tostring((item.decision_reason and item.decision_reason ~= '') and item.decision_reason or item.summary or ''))
                             end)
@@ -411,6 +431,7 @@ local function runCullWorkflow()
             burst_top_k = cfg.burst_top_k,
             prefer_front_facing = cfg.prefer_front_facing,
             write_xmp = cfg.write_xmp,
+            identify_species = cfg.identify_species,
         },
     })
 
@@ -517,7 +538,7 @@ local function runCullWorkflow()
                     end
 
                     local curName = (data.current_photo_name and data.current_photo_name ~= '') and data.current_photo_name or '准备中'
-                    local phaseTxt = (data.phase == 'stage2') and '深度 AI 精评' or '识别中'
+                    local phaseTxt = (data.phase == 'stage2') and '深度 AI 精评' or ((data.phase == 'species') and '识别鸟种' or '识别中')
                     mProps.statusTitle = string.format('正在%s (%d / %d)：%s', phaseTxt, completed, total, curName)
                     mProps.progressLine = string.format('进度：%d%%  |  已耗时 %.1f 秒%s', pct, elapsed, etaStr)
 

@@ -570,3 +570,94 @@ def test_load_photo_keep_full(tmp_path: Path):
     assert max(ph.rgb.shape[:2]) == 1000
     assert ph.full_rgb is not None and ph.full_rgb.shape[:2] == (1500, 3000)
     assert load_photo(p, max_long_side=1000).full_rgb is None
+
+
+# ---------------------------------------------------------------------------
+# Species identification
+# ---------------------------------------------------------------------------
+
+
+def test_china_species_list_has_common_birds_and_mainland_names():
+    from birdcull.species_id import load_species_table
+
+    rows = load_species_table()
+    zh = {r["zh"]: r for r in rows}
+    assert 1200 <= len(rows) <= 1700
+    for name in ("游隼", "灰喜鹊", "树麻雀", "环颈雉", "丹顶鹤", "白鹭", "震旦鸦雀", "黑脸琵鹭"):
+        assert name in zh, name
+    assert zh["游隼"]["latin"] == "Falco peregrinus"
+    assert zh["树麻雀"]["zh_ioc"] == "麻雀"  # IOC name kept, mainland name shown
+    assert "非洲鸵鸟" not in zh and "主红雀" not in zh
+
+
+def test_species_text_embeddings_match_species_list():
+    from birdcull.species_id import SPECIES_TEXT_EMB, load_species_table
+
+    data = np.load(SPECIES_TEXT_EMB, allow_pickle=False)
+    rows = load_species_table()
+    assert [str(x) for x in data["latin"]] == [r["latin"] for r in rows]
+    assert data["emb"].shape == (len(rows), 768)
+    norms = np.linalg.norm(data["emb"].astype(np.float32), axis=1)
+    assert np.allclose(norms, 1.0, atol=1e-2)
+    assert 50.0 < float(data["logit_scale"]) <= 100.5
+
+
+def test_prepare_crop_pads_to_square():
+    from birdcull.species_id import IMAGE_MEAN, IMAGE_STD, prepare_crop
+
+    wide = np.full((50, 200, 3), 255, dtype=np.uint8)  # flying bird: wide box
+    x = prepare_crop(wide)
+    assert x.shape == (3, 224, 224) and x.dtype == np.float32
+    white = (1.0 - IMAGE_MEAN) / IMAGE_STD
+    assert np.allclose(x[:, 112, 112], white, atol=1e-3)  # bird kept whole in the middle
+    assert not np.allclose(x[:, 2, 112], white, atol=1e-3)  # padded above, not stretched
+
+
+def test_species_keyword_only_when_confident():
+    from birdcull.scorer import build_keywords
+
+    r = PhotoCullResult(path="/p/a.NEF", filename="a.NEF")
+    r.stage1 = Stage1Result(bird_detected=True, sharpness_tier="主体清晰")
+    r.species_zh, r.species_confidence = "游隼", 0.92
+    assert "鸟类筛片>鸟种>游隼" in build_keywords(r)
+    r.species_confidence = 0.3
+    assert not any("鸟种" in k for k in build_keywords(r))
+
+
+def test_pipeline_identifies_species_once_per_burst(tmp_path: Path):
+    from birdcull.pipeline import BirdCullPipeline
+    from birdcull.species_id import SpeciesGuess
+
+    class FakeIdentifier:
+        available = True
+        loaded = False
+
+        def __init__(self):
+            self.calls = []
+
+        def identify(self, crop, top_k=3):
+            self.calls.append(crop.shape)
+            return [SpeciesGuess("游隼", "Falco peregrinus", "Peregrine Falcon", 0.9),
+                    SpeciesGuess("猎隼", "Falco cherrug", "Saker Falcon", 0.06)]
+
+        def unload(self):
+            pass
+
+    results = []
+    for i, (burst, rank, bird) in enumerate([("B001", 2, True), ("B001", 1, True), ("B001", 3, False), ("B002", 1, True)]):
+        p = tmp_path / f"img{i}.jpg"
+        Image.fromarray(np.full((300, 400, 3), 120, dtype=np.uint8)).save(p)
+        r = PhotoCullResult(path=str(p), filename=p.name, burst_id=burst, burst_rank=rank)
+        r.stage1 = Stage1Result(bird_detected=bird, sharpness_tier="主体清晰", bbox=[100, 100, 200, 160] if bird else None)
+        results.append(r)
+
+    pipe = BirdCullPipeline.__new__(BirdCullPipeline)
+    pipe.species = FakeIdentifier()
+    seen = []
+    pipe._identify_species(results, None, None, lambda path, res: seen.append(path))
+
+    assert len(pipe.species.calls) == 2  # one per burst, not one per photo
+    assert seen == [results[1].path, results[3].path]  # best-ranked frame of each burst
+    assert results[0].species_zh == "游隼" and results[0].species_candidates == ["游隼 90%", "猎隼 6%"]
+    assert "鸟类筛片>鸟种>游隼" in results[0].keywords
+    assert results[2].species_zh == ""  # no bird in that frame

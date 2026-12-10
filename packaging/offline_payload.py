@@ -11,9 +11,11 @@ from pathlib import Path
 from birdcull.config import (
     DEFAULT_FLIGHT_MODEL,
     DEFAULT_KEYPOINT_MODEL,
+    DEFAULT_SPECIES_MODEL,
     DEFAULT_YOLO_MODEL,
     FLIGHT_MODEL_SHA256,
     KEYPOINT_MODEL_SHA256,
+    SPECIES_MODEL_SHA256,
     YOLO_MODEL_SHA256,
 )
 from birdcull.models_manager import sha256_file
@@ -47,6 +49,7 @@ def install(payload: Path, data_dir: Path, *, in_place_runtime: bool = False) ->
         DEFAULT_YOLO_MODEL: YOLO_MODEL_SHA256,
         DEFAULT_KEYPOINT_MODEL: KEYPOINT_MODEL_SHA256,
         DEFAULT_FLIGHT_MODEL: FLIGHT_MODEL_SHA256,
+        DEFAULT_SPECIES_MODEL: SPECIES_MODEL_SHA256,
     }
     for target, checksum in models.items():
         source = payload / "models" / target.name

@@ -35,6 +35,15 @@ KEYPOINT_MODEL_SHA256 = "25bee11a4846e9065185bf22512e0ce4f81a62da79aece8f1683209
 FLIGHT_MODEL_FILENAME = "superFlier_efficientnet.pth"
 FLIGHT_MODEL_SHA256 = "cf2d5bd10fff0af83fbf57fe365221339152aedd712c4bbbb5b757f2838451a7"
 
+# BioCLIP 2 (MIT) species identification: source checkpoint is verified, then only its image tower
+# is kept as fp16 (`bioclip2_visual_fp16.safetensors`, ~0.6 GB).
+SPECIES_SOURCE_REPO = "imageomics/bioclip-2"
+SPECIES_SOURCE_REVISION = "2957b322090f9cb17ae72c71981c7218a28d81e0"
+SPECIES_SOURCE_FILENAME = "open_clip_model.safetensors"
+SPECIES_SOURCE_SHA256 = "b7b2bf6fbc95799e42630e394cf95803892ab447c1a8ab629dbc82fbeaf7dfef"
+DEFAULT_SPECIES_MODEL = MODELS_DIR / "bioclip2_visual_fp16.safetensors"
+SPECIES_MODEL_SHA256 = "976ce81dee2bae3652a2d724eccf7a00b97d2a0e265988f99241d87113077d17"
+
 RAW_EXTENSIONS = {
     ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2",
     ".raf", ".orf", ".rw2", ".dng", ".pef", ".srw", ".iiq", ".3fr",
@@ -75,6 +84,10 @@ class CullConfig(BaseModel):
     )
     bird_conf_threshold: float = Field(default=0.18, ge=0.05, le=0.95)
     write_xmp: bool = Field(default=False, description="Write non-destructive .xmp sidecars")
+    identify_species: bool = Field(
+        default=True,
+        description="Identify bird species (China list, BioCLIP 2) once per burst and add a species keyword",
+    )
 
 
 class Stage1Result(BaseModel):
@@ -138,4 +151,8 @@ class PhotoCullResult(BaseModel):
     keywords: List[str] = Field(default_factory=list)  # Hierarchical paths using '>'
     summary: str = ""
     decision_reason: str = ""         # Explicit Chinese keep / not-keep / reject reason
+    species_zh: str = ""              # Most likely species (Chinese name), e.g. 游隼
+    species_latin: str = ""
+    species_confidence: float = 0.0   # 0-1 softmax probability over the China species list
+    species_candidates: List[str] = Field(default_factory=list)  # e.g. ["游隼 92%", "猎隼 5%"]
     error: Optional[str] = None

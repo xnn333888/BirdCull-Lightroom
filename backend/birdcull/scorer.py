@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import List
 
 from .config import CullConfig, PhotoCullResult
+from .species_id import KEYWORD_MIN_PROB
 
 KEYWORD_ROOT = "鸟类筛片"
 
@@ -140,6 +141,9 @@ def build_keywords(result: PhotoCullResult) -> List[str]:
         return kws
 
     kws.append(f"{KEYWORD_ROOT}>清晰度>{s1.sharpness_tier}")
+
+    if result.species_zh and result.species_confidence >= KEYWORD_MIN_PROB:
+        kws.append(f"{KEYWORD_ROOT}>鸟种>{result.species_zh}")
 
     angle = effective_head_angle(result)
     if angle and angle != "未评估":
