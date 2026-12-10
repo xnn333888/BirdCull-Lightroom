@@ -83,6 +83,7 @@ local function showConfigDialog(photoCount, prefs)
                         value = LrView.bind 'mode',
                         items = {
                             { title = '标准高速筛片（推荐 · 鸟眼锐度 + 正面朝向 + 飞版 + 背景虚化 + 连拍优选）', value = 'standard' },
+                            { title = '精细筛片（更准 · 多尺度找小鸟 + 原图分辨率比鸟眼锐度，约慢 3～5 倍）', value = 'precise' },
                             { title = '深度 AI 精评（加跑本地大模型写细评，较慢，仅建议用于 30 张以内决赛片）', value = 'deep' },
                         },
                     },

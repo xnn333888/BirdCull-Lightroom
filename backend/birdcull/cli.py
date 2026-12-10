@@ -150,7 +150,7 @@ def main() -> int:
 
     p_scan = sub.add_parser("scan", help="Batch-cull a photo folder and optionally write .xmp sidecars")
     p_scan.add_argument("path", help="Photo file or folder path")
-    p_scan.add_argument("--mode", choices=["standard", "deep", "fast", "full"], default="standard")
+    p_scan.add_argument("--mode", choices=["standard", "precise", "deep", "fast", "full"], default="standard")
     p_scan.add_argument("--vlm-size", choices=["7b", "3b"], default="7b")
     p_scan.add_argument("--burst-gap", type=float, default=3.0)
     p_scan.add_argument("--top-k", type=int, default=2)

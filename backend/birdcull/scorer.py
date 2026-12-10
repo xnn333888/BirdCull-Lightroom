@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from typing import List
 
@@ -160,6 +161,34 @@ def build_keywords(result: PhotoCullResult) -> List[str]:
     return kws
 
 
+DETAIL_ADJ_PER_HALVING = 6.0
+DETAIL_ADJ_MAX_PENALTY = 10.0
+
+
+def apply_detail_sharpness_adjustment(group: List[PhotoCullResult]) -> None:
+    """Precise mode: within one burst, penalise frames whose full-res eye detail trails the best frame.
+
+    The preview-based sharpness score can't separate "eye exactly in focus" from "nearly in focus";
+    the full-resolution detail measure can, but it is only comparable between frames of the same
+    scene, so it adjusts scores relative to the burst's sharpest frame (-6 per halving, max -10).
+    """
+    measured = [r for r in group if r.stage1.bird_detected and r.stage1.detail_sharpness > 0]
+    if len(measured) < 2:
+        return
+    best = max(r.stage1.detail_sharpness for r in measured)
+    for r in measured:
+        ratio = r.stage1.detail_sharpness / best
+        adj = max(-DETAIL_ADJ_MAX_PENALTY, DETAIL_ADJ_PER_HALVING * math.log2(ratio))
+        r.overall_score = round(max(0.0, min(100.0, r.overall_score + adj)), 1)
+
+
+def detail_ratio_in_group(item: PhotoCullResult, group: List[PhotoCullResult]) -> float:
+    vals = [r.stage1.detail_sharpness for r in group if r.stage1.bird_detected and r.stage1.detail_sharpness > 0]
+    if len(vals) < 2 or item.stage1.detail_sharpness <= 0:
+        return 1.0
+    return item.stage1.detail_sharpness / max(vals)
+
+
 def finalize_batch_rankings(results: List[PhotoCullResult], config: CullConfig) -> List[PhotoCullResult]:
     """
     Score every photo, rank within each burst group, and assign stars, pick/reject flags,
@@ -178,6 +207,7 @@ def finalize_batch_rankings(results: List[PhotoCullResult], config: CullConfig) 
         by_burst[bid].append(r)
 
     for bid, group in by_burst.items():
+        apply_detail_sharpness_adjustment(group)
         group_sorted = sorted(
             group,
             key=lambda x: (x.overall_score, x.stage1.head_sharpness),
@@ -269,6 +299,9 @@ def finalize_batch_rankings(results: List[PhotoCullResult], config: CullConfig) 
                         f"连拍组 {item.burst_id} 第{rank}/{len(group_sorted)}，已有更优的 {winner.filename}"
                         f"（{winner.overall_score:.1f}分/锐度{winner.stage1.head_sharpness:.0f}）胜出"
                     )
+                detail_ratio = detail_ratio_in_group(item, group_sorted)
+                if detail_ratio < 0.8:
+                    reasons.append(f"原图眼部细节仅为组内最清晰一张的 {detail_ratio*100:.0f}%")
                 if item.stage1.bird_area_ratio < 0.01:
                     reasons.append(f"主体偏小({item.stage1.bird_area_ratio*100:.1f}%)")
                 if bg > 0 and bg < 6.0:

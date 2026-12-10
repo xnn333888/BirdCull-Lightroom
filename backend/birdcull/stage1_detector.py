@@ -8,7 +8,7 @@ import platform
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -317,6 +317,109 @@ def select_primary_bird(
     return best_idx
 
 
+@dataclass
+class DetCandidate:
+    """One detection in preview coordinates; the full-size mask is materialised lazily."""
+
+    box: Tuple[float, float, float, float]
+    conf: float
+    cls: int = COCO_BIRD_CLASS
+    mask_fn: Optional[Callable[[], Optional[np.ndarray]]] = None
+
+    def mask(self) -> Optional[np.ndarray]:
+        return self.mask_fn() if self.mask_fn is not None else None
+
+
+def box_iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0:
+        return 0.0
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    return inter / max(1e-6, area_a + area_b - inter)
+
+
+def merge_candidates(cands: List[DetCandidate], iou_thr: float = 0.5) -> List[DetCandidate]:
+    """Deduplicate detections from several passes (sizes / tiles), keeping the most confident."""
+    kept: List[DetCandidate] = []
+    for c in sorted(cands, key=lambda c: c.conf, reverse=True):
+        if all(box_iou(c.box, k.box) < iou_thr for k in kept):
+            kept.append(c)
+    return kept
+
+
+def make_tiles(img_w: int, img_h: int, grid: int = 2, overlap: float = 0.2) -> List[Tuple[int, int, int, int]]:
+    """Overlapping grid tiles (x1, y1, x2, y2) covering the image, for small distant birds."""
+    def spans(length: int) -> List[Tuple[int, int]]:
+        size = int(math.ceil(length * (1.0 + overlap * (grid - 1)) / grid))
+        size = min(length, size)
+        if grid <= 1 or size >= length:
+            return [(0, length)]
+        step = (length - size) / float(grid - 1)
+        return [(int(round(i * step)), int(round(i * step)) + size) for i in range(grid)]
+
+    return [(x1, y1, x2, y2) for (y1, y2) in spans(img_h) for (x1, x2) in spans(img_w)]
+
+
+def measure_detail_sharpness(
+    full_rgb: np.ndarray,
+    preview_shape: Tuple[int, int],
+    roi_box: Tuple[int, int, int, int],
+    roi_mask: Optional[np.ndarray] = None,
+) -> float:
+    """Contrast-normalised gradient energy of a preview ROI, measured on the full-resolution image.
+
+    Only meaningful *relative* to other frames of the same scene (e.g. within a burst): it separates
+    "eye exactly in focus" from "nearly in focus", which the 2048px preview can no longer resolve.
+    """
+    ph, pw = preview_shape
+    fh, fw = full_rgb.shape[:2]
+    sx, sy = fw / float(pw), fh / float(ph)
+    x1, y1, x2, y2 = roi_box
+    X1, Y1 = max(0, int(math.floor(x1 * sx))), max(0, int(math.floor(y1 * sy)))
+    X2, Y2 = min(fw, int(math.ceil(x2 * sx))), min(fh, int(math.ceil(y2 * sy)))
+    if X2 - X1 < 4 or Y2 - Y1 < 4:
+        return 0.0
+    region = full_rgb[Y1:Y2, X1:X2]
+    gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY) if region.ndim == 3 else region
+    # Light denoise so high-ISO grain at native resolution doesn't masquerade as detail
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    mask = None
+    if roi_mask is not None and roi_mask.size:
+        mask = cv2.resize(roi_mask.astype(np.uint8), (X2 - X1, Y2 - Y1), interpolation=cv2.INTER_NEAREST)
+        if cv2.countNonZero(mask) < 16:
+            mask = None
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    energy = float(cv2.mean(cv2.add(cv2.multiply(gx, gx), cv2.multiply(gy, gy)), mask=mask)[0])
+    brightness = float(cv2.mean(gray, mask=mask)[0])
+    return round(energy / ((brightness + 10.0) ** 2) * 1000.0, 3)
+
+
+def fuse_flip_keypoints(
+    coords: np.ndarray, vis: np.ndarray, coords_f: np.ndarray, vis_f: np.ndarray, max_disagree: float = 0.08
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Merge keypoints from the original and the horizontally flipped crop (test-time augmentation).
+
+    Parts are [left_eye, right_eye, beak]. Mirroring swaps the bird's left/right eye, so the flipped
+    prediction is un-mirrored and its eyes swapped. Where both passes agree the positions are
+    averaged; where they disagree the more confident pass wins instead of landing in between.
+    """
+    order = [1, 0, 2]
+    cf = coords_f[order].copy()
+    cf[:, 0] = 1.0 - cf[:, 0]
+    vf = vis_f[order]
+    out_c = coords.copy()
+    for k in range(coords.shape[0]):
+        if float(np.hypot(*(coords[k] - cf[k]))) <= max_disagree:
+            out_c[k] = (coords[k] + cf[k]) / 2.0
+        elif vf[k] > vis[k]:
+            out_c[k] = cf[k]
+    return out_c, (vis + vf) / 2.0
+
+
 def _get_torch_device() -> str:
     import torch
 
@@ -522,11 +625,96 @@ class Stage1Detector:
             prob = float(self._flight_model(tensor).item())
         return prob >= 0.5, round(prob, 3)
 
+    def _predict(self, source, imgsz: int, conf: float):
+        return self._yolo.predict(
+            source=source,
+            classes=DETECT_CLASSES,
+            agnostic_nms=True,
+            conf=conf,
+            imgsz=imgsz,
+            device=self.device,
+            verbose=False,
+        )
+
+    @staticmethod
+    def _candidates_from_pred(
+        pred,
+        img_w: int,
+        img_h: int,
+        tile: Optional[Tuple[int, int, int, int]] = None,
+    ) -> List[DetCandidate]:
+        if pred is None or pred.boxes is None or len(pred.boxes) == 0:
+            return []
+        tx1, ty1, tx2, ty2 = tile if tile is not None else (0, 0, img_w, img_h)
+        tw, th = tx2 - tx1, ty2 - ty1
+        boxes = pred.boxes.xyxy.cpu().numpy()
+        confs = pred.boxes.conf.cpu().numpy()
+        classes = pred.boxes.cls.cpu().numpy() if pred.boxes.cls is not None else None
+
+        def mask_fn_for(i: int) -> Callable[[], Optional[np.ndarray]]:
+            cache: dict[str, Optional[np.ndarray]] = {}
+
+            def fn() -> Optional[np.ndarray]:
+                if "m" not in cache:
+                    if pred.masks is None or i >= len(pred.masks.data):
+                        cache["m"] = None
+                    else:
+                        m = letterbox_mask_to_image(pred.masks.data[i].float().cpu().numpy(), tw, th)
+                        if tile is None:
+                            cache["m"] = m
+                        else:
+                            full = np.zeros((img_h, img_w), dtype=np.uint8)
+                            full[ty1:ty2, tx1:tx2] = m
+                            cache["m"] = full
+                return cache["m"]
+
+            return fn
+
+        return [
+            DetCandidate(
+                box=(float(b[0]) + tx1, float(b[1]) + ty1, float(b[2]) + tx1, float(b[3]) + ty1),
+                conf=float(c),
+                cls=int(classes[i]) if classes is not None else COCO_BIRD_CLASS,
+                mask_fn=mask_fn_for(i),
+            )
+            for i, (b, c) in enumerate(zip(boxes, confs))
+        ]
+
+    def _detect(self, rgb: np.ndarray, conf: float, precise: bool) -> List[DetCandidate]:
+        img_h, img_w = rgb.shape[:2]
+        # Pass BGR numpy directly (Ultralytics expects BGR for ndarray input)
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        rescue_conf = max(0.14, conf - 0.04)
+
+        def first(preds):
+            return preds[0] if preds else None
+
+        if not precise:
+            cands = self._candidates_from_pred(first(self._predict(bgr, 640, conf)), img_w, img_h)
+            if not cands:
+                # Rescue pass at 1024px only if 640px missed a tiny distant bird
+                cands = self._candidates_from_pred(first(self._predict(bgr, 1024, rescue_conf)), img_w, img_h)
+            return cands
+
+        # Precise: always run both scales so a small falcon is still found next to a large magpie
+        cands = self._candidates_from_pred(first(self._predict(bgr, 640, conf)), img_w, img_h)
+        cands += self._candidates_from_pred(first(self._predict(bgr, 1280, conf)), img_w, img_h)
+        cands = merge_candidates(cands)
+        if not cands:
+            # Sliced inference (SAHI-style) for tiny distant birds in big skies
+            tiles = make_tiles(img_w, img_h, grid=2, overlap=0.2)
+            preds = self._predict([bgr[y1:y2, x1:x2] for (x1, y1, x2, y2) in tiles], 1024, rescue_conf)
+            for pred, tile in zip(preds, tiles):
+                cands += self._candidates_from_pred(pred, img_w, img_h, tile=tile)
+            cands = merge_candidates(cands)
+        return cands
+
     def analyze(
         self,
         photo: PhotoData,
         conf_threshold: float = 0.18,
         need_head_crop: bool = False,
+        precise: bool = False,
     ) -> Stage1Output:
         self._load_yolo()
         self._load_keypoint_model()
@@ -535,31 +723,8 @@ class Stage1Detector:
         rgb = photo.rgb
         img_h, img_w = rgb.shape[:2]
 
-        # Pass BGR numpy directly (faster than constructing PIL Image; Ultralytics expects BGR for ndarray)
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        preds = self._yolo.predict(
-            source=bgr,
-            classes=DETECT_CLASSES,
-            agnostic_nms=True,
-            conf=conf_threshold,
-            imgsz=640,
-            device=self.device,
-            verbose=False,
-        )
-
-        # Rescue pass at 1024px only if 640px missed a tiny distant bird
-        if not preds or preds[0].boxes is None or len(preds[0].boxes) == 0:
-            preds = self._yolo.predict(
-                source=bgr,
-                classes=DETECT_CLASSES,
-                agnostic_nms=True,
-                conf=max(0.14, conf_threshold - 0.04),
-                imgsz=1024,
-                device=self.device,
-                verbose=False,
-            )
-
-        if not preds or preds[0].boxes is None or len(preds[0].boxes) == 0:
+        cands = self._detect(rgb, conf_threshold, precise)
+        if not cands:
             res = Stage1Result(
                 bird_detected=False,
                 iso_factor=iso_sharpness_factor(photo.iso),
@@ -567,28 +732,18 @@ class Stage1Detector:
             )
             return Stage1Output(result=res, head_crop=None)
 
-        pred = preds[0]
-        boxes_xyxy = pred.boxes.xyxy.cpu().numpy()
-        confs = pred.boxes.conf.cpu().numpy()
-
-        class_ids = pred.boxes.cls.cpu().numpy() if pred.boxes.cls is not None else None
+        # Pick the primary subject: confidence x size x sharpness (the focused bird wins)
+        best_idx = select_primary_bird(
+            rgb,
+            np.array([c.box for c in cands], dtype=np.float32),
+            np.array([c.conf for c in cands], dtype=np.float32),
+            np.array([c.cls for c in cands]),
+            lambda i: cands[i].mask(),
+        )
+        best = cands[best_idx]
         img_area = float(img_h * img_w)
 
-        mask_cache: dict[int, Optional[np.ndarray]] = {}
-
-        def _mask_for(i: int) -> Optional[np.ndarray]:
-            if i not in mask_cache:
-                if pred.masks is not None and i < len(pred.masks.data):
-                    m = pred.masks.data[i].float().cpu().numpy()
-                    mask_cache[i] = letterbox_mask_to_image(m, img_w, img_h)
-                else:
-                    mask_cache[i] = None
-            return mask_cache[i]
-
-        # Pick the primary subject: confidence x size x sharpness (the focused bird wins)
-        best_idx = select_primary_bird(rgb, boxes_xyxy, confs, class_ids, _mask_for)
-
-        x1, y1, x2, y2 = [int(round(v)) for v in boxes_xyxy[best_idx]]
+        x1, y1, x2, y2 = [int(round(v)) for v in best.box]
         x1 = max(0, min(x1, img_w - 1))
         y1 = max(0, min(y1, img_h - 1))
         x2 = max(x1 + 1, min(x2, img_w))
@@ -597,9 +752,8 @@ class Stage1Detector:
         bird_crop = rgb[y1:y2, x1:x2]
         bird_area_ratio = float((x2 - x1) * (y2 - y1)) / img_area
 
-        full_mask: Optional[np.ndarray] = None
         seg_crop: Optional[np.ndarray] = None
-        full_mask = _mask_for(best_idx)
+        full_mask = best.mask()
         if full_mask is not None:
             seg_crop = full_mask[y1:y2, x1:x2]
 
@@ -609,6 +763,9 @@ class Stage1Detector:
         head_angle_fast = "未评估"
         head_bbox_full: Optional[list[int]] = None
         head_crop: Optional[np.ndarray] = None
+        seg_ok = seg_crop if seg_crop is not None and cv2.countNonZero(seg_crop) >= 25 else None
+        # Region the sharpness was measured on (crop coords + mask), reused for the full-res check
+        sharp_roi: Tuple[Tuple[int, int, int, int], Optional[np.ndarray]] = ((0, 0, x2 - x1, y2 - y1), seg_ok)
 
         if self._kp_model is not None and bird_crop.size > 0:
             (
@@ -620,11 +777,11 @@ class Stage1Detector:
                 head_angle_fast,
                 head_bbox_full,
                 head_crop,
+                sharp_roi,
             ) = self._analyze_with_keypoints(
-                rgb, bird_crop, seg_crop, (x1, y1, x2, y2), need_head_crop=need_head_crop
+                rgb, bird_crop, seg_crop, (x1, y1, x2, y2), need_head_crop=need_head_crop, flip_tta=precise
             )
         else:
-            seg_ok = seg_crop if seg_crop is not None and cv2.countNonZero(seg_crop) >= 25 else None
             raw_sharp = compute_tenengrad_sharpness(bird_crop, seg_ok)
             head_bbox_full = [x1, y1, x2, y2]
             if need_head_crop:
@@ -634,6 +791,14 @@ class Stage1Detector:
         norm_sharp = raw_sharp * iso_fac
         tier = classify_sharpness_tier(norm_sharp, bird_detected=True)
 
+        detail_sharp = 0.0
+        if precise and photo.full_rgb is not None:
+            (rx1, ry1, rx2, ry2), rmask = sharp_roi
+            roi_mask = rmask[ry1:ry2, rx1:rx2] if rmask is not None else None
+            detail_sharp = measure_detail_sharpness(
+                photo.full_rgb, (img_h, img_w), (x1 + rx1, y1 + ry1, x1 + rx2, y1 + ry2), roi_mask
+            )
+
         # Fast flight detection (padded bird crop) + mask-based background cleanliness & framing
         flight_crop = self._expand_crop(rgb, x1, y1, x2, y2, pad_ratio=0.15)
         is_flying, flight_conf = self._predict_flight(flight_crop)
@@ -642,8 +807,8 @@ class Stage1Detector:
 
         res = Stage1Result(
             bird_detected=True,
-            bird_confidence=round(float(confs[best_idx]), 4),
-            bird_count=len(boxes_xyxy),
+            bird_confidence=round(float(best.conf), 4),
+            bird_count=len(cands),
             bird_area_ratio=round(bird_area_ratio, 4),
             bbox=[x1, y1, x2, y2],
             head_bbox=head_bbox_full,
@@ -655,6 +820,7 @@ class Stage1Detector:
             iso_factor=round(iso_fac, 3),
             head_sharpness=round(norm_sharp, 1),
             sharpness_tier=tier,
+            detail_sharpness=detail_sharp,
             head_angle_fast=head_angle_fast,
             is_flying=is_flying,
             flight_confidence=flight_conf,
@@ -670,7 +836,8 @@ class Stage1Detector:
         seg_crop: Optional[np.ndarray],
         bbox: Tuple[int, int, int, int],
         need_head_crop: bool = False,
-    ) -> Tuple[float, float, float, float, Optional[str], str, list[int], Optional[np.ndarray]]:
+        flip_tta: bool = False,
+    ) -> tuple:
         import torch
 
         x1, y1, x2, y2 = bbox
@@ -679,10 +846,16 @@ class Stage1Detector:
         tensor = self._kp_transform(Image.fromarray(bird_crop)).unsqueeze(0).to(self.device)
         if self._kp_half:
             tensor = tensor.half()
+        if flip_tta:
+            # Precise mode: also run the mirrored crop and fuse (more stable eye placement)
+            tensor = torch.cat([tensor, torch.flip(tensor, dims=[3])], dim=0)
         with torch.inference_mode():
-            coords, vis = self._kp_model(tensor)
-        coords = coords[0].float().cpu().numpy()
-        vis = vis[0].float().cpu().numpy()
+            coords_t, vis_t = self._kp_model(tensor)
+        coords_all = coords_t.float().cpu().numpy()
+        vis_all = vis_t.float().cpu().numpy()
+        coords, vis = coords_all[0], vis_all[0]
+        if flip_tta:
+            coords, vis = fuse_flip_keypoints(coords, vis, coords_all[1], vis_all[1])
 
         left_eye = (float(coords[0, 0]), float(coords[0, 1]))
         right_eye = (float(coords[1, 0]), float(coords[1, 1]))
@@ -739,13 +912,17 @@ class Stage1Detector:
             head_mask = circle_mask
 
         raw_sharp = compute_tenengrad_sharpness(bird_crop, head_mask) * low_vis_penalty
+        hx, hy, hw, hh = cv2.boundingRect(head_mask)
+        sharp_roi = ((hx, hy, hx + max(1, hw), hy + max(1, hh)), head_mask)
 
         # The CUB-200 keypoint model is trained on perched birds; on flying raptors, backs or odd
         # angles it can place the "eye" on sky/background, which used to report sharpness ~0 for a
         # perfectly sharp bird. When the head estimate is unreliable, fall back to the bird's body.
         if has_seg and (visible_eye is None or head_on_bird < 0.3):
             body_sharp = compute_tenengrad_sharpness(bird_crop, seg_crop) * 0.85
-            raw_sharp = max(raw_sharp, body_sharp)
+            if body_sharp > raw_sharp:
+                raw_sharp = body_sharp
+                sharp_roi = ((0, 0, cw, ch), seg_crop)
 
         cx = x1 + eye_px[0]
         cy = y1 + eye_px[1]
@@ -765,6 +942,7 @@ class Stage1Detector:
             head_angle_fast,
             [hx1, hy1, hx2, hy2],
             head_crop,
+            sharp_roi,
         )
 
     @staticmethod

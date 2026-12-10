@@ -45,11 +45,13 @@ IMAGE_EXTENSIONS = RAW_EXTENSIONS | {".jpg", ".jpeg", ".png", ".tif", ".tiff", "
 class CullConfig(BaseModel):
     """Runtime options for a culling batch."""
 
-    mode: Literal["standard", "deep", "fast", "full"] = Field(
+    mode: Literal["standard", "precise", "deep", "fast", "full"] = Field(
         default="standard",
         description=(
             "standard (default, ~0.2s/photo): YOLO11 + Eye Keypoints (sharpness & front-facing) "
             "+ SuperFlier (flight) + Mask Bokeh/Framing; "
+            "precise (~0.3-0.5s/photo): standard + two-scale/tiled detection, mirrored keypoints and "
+            "full-resolution eye detail used to pick the sharpest frame in each burst; "
             "deep/full: also runs local MLX Qwen2.5-VL on top candidates (~20s/photo, best for <=30 finalists); "
             "fast: alias for standard"
         ),
@@ -92,6 +94,7 @@ class Stage1Result(BaseModel):
     iso_factor: float = 1.0
     head_sharpness: float = 0.0      # 0-1000 after ISO factor
     sharpness_tier: str = "无主体"     # 眼部极锐 / 主体清晰 / 轻微偏软 / 模糊 / 无主体
+    detail_sharpness: float = 0.0     # Precise mode: full-res eye detail (relative, compare within a burst)
     head_angle_fast: str = "未评估"    # Fast keypoint geometry: 正面直视 / 侧脸有眼神 / 背影或无眼
     is_flying: bool = False          # SuperFlier EfficientNet-B3 flight classification
     flight_confidence: float = 0.0

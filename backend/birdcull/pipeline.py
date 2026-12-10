@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -47,6 +48,9 @@ class BirdCullPipeline:
 
     PREFETCH_WORKERS = 6
     PREFETCH_WINDOW = 12
+    # Precise mode keeps full-resolution decodes (~130MB each for 45MP), so prefetch fewer
+    PRECISE_PREFETCH_WORKERS = 4
+    PRECISE_PREFETCH_WINDOW = 5
 
     def __init__(self):
         self.stage1 = Stage1Detector()
@@ -102,6 +106,10 @@ class BirdCullPipeline:
     ) -> List[PhotoCullResult]:
         cfg = config or CullConfig()
         use_vlm = cfg.mode in ("deep", "full")
+        precise = cfg.mode == "precise"
+        workers = self.PRECISE_PREFETCH_WORKERS if precise else self.PREFETCH_WORKERS
+        window = self.PRECISE_PREFETCH_WINDOW if precise else self.PREFETCH_WINDOW
+        loader = partial(load_photo, keep_full=precise)
         total = len(paths)
         results: List[PhotoCullResult] = []
         # idx -> (path, downscaled overview RGB, head crop) for Stage 2 candidates
@@ -109,14 +117,14 @@ class BirdCullPipeline:
         burst_items: List[BurstItem] = []
 
         # --- Pass 1: Concurrent RAW/JPEG prefetch + Fast GPU All-in-One Analysis ---
-        with ThreadPoolExecutor(max_workers=self.PREFETCH_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             pending: dict[int, object] = {}
             next_submit = 0
 
             def _refill() -> None:
                 nonlocal next_submit
-                while next_submit < total and len(pending) < self.PREFETCH_WINDOW:
-                    pending[next_submit] = pool.submit(load_photo, paths[next_submit])
+                while next_submit < total and len(pending) < window:
+                    pending[next_submit] = pool.submit(loader, paths[next_submit])
                     next_submit += 1
 
             _refill()
@@ -149,7 +157,9 @@ class BirdCullPipeline:
                         photo,
                         conf_threshold=cfg.bird_conf_threshold,
                         need_head_crop=use_vlm,
+                        precise=precise,
                     )
+                    photo.full_rgb = None  # free the full-res decode right away
                     res.stage1 = s1_out.result
 
                     burst_items.append(

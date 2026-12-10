@@ -360,3 +360,213 @@ def test_primary_bird_prefers_sharp_subject_over_confident_blurry_bird():
     rgb2[300:400, 100:220] = rng.integers(0, 255, size=(100, 120, 3), dtype=np.uint8)
     rgb2[400:620, 800:1060] = rng.integers(0, 255, size=(220, 260, 3), dtype=np.uint8)
     assert select_primary_bird(rgb2, boxes, confs, classes) == 0
+
+
+# ---------------------------------------------------------------------------
+# Precise mode
+# ---------------------------------------------------------------------------
+
+
+class _Arr:
+    """Minimal tensor stand-in exposing .cpu()/.float()/.numpy() like torch."""
+
+    def __init__(self, a):
+        self.a = np.asarray(a)
+
+    def cpu(self):
+        return self
+
+    def float(self):
+        return _Arr(self.a.astype(np.float32))
+
+    def numpy(self):
+        return self.a
+
+    def __len__(self):
+        return len(self.a)
+
+    def __getitem__(self, i):
+        return _Arr(self.a[i])
+
+
+class _Boxes:
+    def __init__(self, dets):
+        self.xyxy = _Arr([d[0] for d in dets])
+        self.conf = _Arr([d[1] for d in dets])
+        self.cls = _Arr([d[2] for d in dets])
+
+    def __len__(self):
+        return len(self.xyxy)
+
+
+class _Result:
+    def __init__(self, dets, masks=None):
+        self.boxes = _Boxes(dets) if dets else None
+        self.masks = None if masks is None else type("M", (), {"data": _Arr(masks)})()
+
+
+class _FakeYolo:
+    """Returns detections per (imgsz, is_tile) so each detection path can be exercised."""
+
+    def __init__(self, by_size=None, tile_dets=None):
+        self.by_size = by_size or {}
+        self.tile_dets = tile_dets or {}
+        self.calls = []
+
+    def predict(self, source, imgsz, **kw):
+        if isinstance(source, list):
+            self.calls.append(("tiles", imgsz))
+            out = []
+            for t_i, tile in enumerate(source):
+                dets = self.tile_dets.get(t_i, [])
+                th, tw = tile.shape[:2]
+                masks = None
+                if dets:
+                    m = np.zeros((len(dets), th, tw), dtype=np.float32)
+                    for k, (box, _c, _cls) in enumerate(dets):
+                        x1, y1, x2, y2 = [int(v) for v in box]
+                        m[k, y1:y2, x1:x2] = 1.0
+                    masks = m
+                out.append(_Result(dets, masks))
+            return out
+        self.calls.append(("full", imgsz))
+        return [_Result(self.by_size.get(imgsz, []))]
+
+
+def _scene():
+    rng = np.random.default_rng(3)
+    rgb = np.full((800, 1200, 3), 140, dtype=np.uint8)
+    # Big soft magpie, small sharp falcon
+    rgb[400:620, 800:1060] = cv2.GaussianBlur(rng.integers(0, 255, (220, 260, 3), dtype=np.uint8), (0, 0), 8)
+    rgb[100:160, 150:230] = rng.integers(0, 255, (60, 80, 3), dtype=np.uint8)
+    return rgb
+
+
+def _detector(fake):
+    from birdcull.stage1_detector import Stage1Detector
+
+    det = Stage1Detector()
+    det._yolo = fake
+    det._kp_checked = True  # no keypoint model -> segmentation/box sharpness path
+    det._flight_checked = True
+    return det
+
+
+def _photo(rgb, full=None):
+    from birdcull.image_io import PhotoData
+
+    return PhotoData(path=Path("x.jpg"), rgb=rgb, width=rgb.shape[1], height=rgb.shape[0], full_rgb=full)
+
+
+def test_precise_mode_runs_both_scales_and_finds_small_falcon():
+    from birdcull.stage1_detector import COCO_BIRD_CLASS, COCO_KITE_CLASS
+
+    magpie = ([800, 400, 1060, 620], 0.85, COCO_BIRD_CLASS)
+    falcon = ([150, 100, 230, 160], 0.45, COCO_KITE_CLASS)
+    fake = _FakeYolo(by_size={640: [magpie], 1280: [falcon, ([802, 401, 1058, 619], 0.80, COCO_BIRD_CLASS)]})
+    rgb = _scene()
+
+    std = _detector(fake).analyze(_photo(rgb)).result
+    assert std.bbox == [800, 400, 1060, 620]  # standard: 640 found the magpie, no further search
+    assert ("full", 1280) not in fake.calls
+
+    fake.calls.clear()
+    pre = _detector(fake).analyze(_photo(rgb), precise=True).result
+    assert fake.calls == [("full", 640), ("full", 1280)]
+    assert pre.bird_count == 2  # duplicate magpie from the 1280 pass merged away
+    assert pre.bbox == [150, 100, 230, 160]  # sharp falcon chosen as subject
+
+
+def test_precise_mode_tiles_when_both_scales_miss():
+    from birdcull.stage1_detector import COCO_BIRD_CLASS, make_tiles
+
+    rgb = _scene()
+    tiles = make_tiles(1200, 800)
+    assert len(tiles) == 4
+    assert tiles[0][:2] == (0, 0) and tiles[-1][2:] == (1200, 800)
+    # A bird found only in the top-left tile, in tile coordinates
+    fake = _FakeYolo(tile_dets={0: [([150, 100, 230, 160], 0.3, COCO_BIRD_CLASS)]})
+    res = _detector(fake).analyze(_photo(rgb), precise=True).result
+    assert ("tiles", 1024) in fake.calls
+    assert res.bird_detected and res.bbox == [150, 100, 230, 160]
+
+    # Tile offset is applied for boxes in a lower-right tile
+    x1, y1 = tiles[3][:2]
+    fake2 = _FakeYolo(tile_dets={3: [([400 - x1, 450 - y1, 480 - x1, 520 - y1], 0.3, COCO_BIRD_CLASS)]})
+    res2 = _detector(fake2).analyze(_photo(rgb), precise=True).result
+    assert res2.bbox == [400, 450, 480, 520]
+
+
+def test_detail_sharpness_uses_full_resolution():
+    from birdcull.stage1_detector import COCO_BIRD_CLASS, measure_detail_sharpness
+
+    rng = np.random.default_rng(5)
+    full_sharp = rng.integers(0, 255, (1600, 2400, 3), dtype=np.uint8)
+    # Slightly soft at full res; nearly indistinguishable once shrunk to the preview
+    full_soft = cv2.GaussianBlur(full_sharp, (0, 0), 1.2)
+    prev_sharp = cv2.resize(full_sharp, (1200, 800), interpolation=cv2.INTER_AREA)
+    prev_soft = cv2.resize(full_soft, (1200, 800), interpolation=cv2.INTER_AREA)
+    roi = (100, 100, 200, 200)
+    d_sharp = measure_detail_sharpness(full_sharp, (800, 1200), roi)
+    d_soft = measure_detail_sharpness(full_soft, (800, 1200), roi)
+    assert d_soft < 0.6 * d_sharp
+    p_sharp = measure_detail_sharpness(prev_sharp, (800, 1200), roi)
+    p_soft = measure_detail_sharpness(prev_soft, (800, 1200), roi)
+    assert (d_soft / d_sharp) < (p_soft / p_sharp)  # full-res separates them more clearly
+
+    fake = _FakeYolo(by_size={640: [([100, 100, 200, 200], 0.9, COCO_BIRD_CLASS)]})
+    res = _detector(fake).analyze(_photo(prev_sharp, full=full_sharp), precise=True).result
+    assert res.detail_sharpness > 0
+    res_std = _detector(fake).analyze(_photo(prev_sharp, full=full_sharp)).result
+    assert res_std.detail_sharpness == 0.0
+
+
+def test_flip_keypoint_fusion_swaps_eyes_and_keeps_confident_on_disagreement():
+    from birdcull.stage1_detector import fuse_flip_keypoints
+
+    coords = np.array([[0.30, 0.40], [0.60, 0.40], [0.20, 0.50]])
+    vis = np.array([0.9, 0.1, 0.8])
+    # Mirrored prediction of the same bird: eyes swapped and x mirrored
+    coords_f = np.array([[0.41, 0.40], [0.71, 0.41], [0.80, 0.50]])
+    vis_f = np.array([0.1, 0.8, 0.9])
+    c, v = fuse_flip_keypoints(coords, vis, coords_f, vis_f)
+    assert np.allclose(c[0], [0.295, 0.405], atol=1e-6)  # left eye averaged with un-mirrored right slot
+    assert np.allclose(v, [0.85, 0.1, 0.85])
+    # Strong disagreement: keep the more confident pass instead of averaging
+    coords_f2 = coords_f.copy()
+    coords_f2[1] = [0.2, 0.9]
+    vis_mid = vis.copy()
+    vis_mid[0] = 0.5  # flipped pass (0.8) is more confident -> its point wins
+    c2, _ = fuse_flip_keypoints(coords, vis_mid, coords_f2, vis_f)
+    assert np.allclose(c2[0], [0.8, 0.9])
+    vis_low = vis.copy()
+    vis_low[0] = 0.95
+    c3, _ = fuse_flip_keypoints(coords, vis_low, coords_f2, vis_f)
+    assert np.allclose(c3[0], coords[0])
+
+
+def test_burst_ranking_uses_full_res_detail_in_precise_mode():
+    def mk(name, detail):
+        r = PhotoCullResult(path=f"/p/{name}", filename=name, burst_id="B001", burst_size=3)
+        r.stage1 = Stage1Result(
+            bird_detected=True, head_sharpness=450.0, sharpness_tier="主体清晰",
+            head_angle_fast="侧脸有眼神", background_score=8.0, framing_score=8.0,
+            bird_area_ratio=0.05, detail_sharpness=detail,
+        )
+        return r
+
+    results = [mk("a.NEF", 40.0), mk("b.NEF", 100.0), mk("c.NEF", 70.0)]
+    finalize_batch_rankings(results, CullConfig(mode="precise"))
+    by = {r.filename: r for r in results}
+    assert by["b.NEF"].burst_rank == 1 and by["b.NEF"].pick_status == 1
+    assert by["a.NEF"].overall_score < by["c.NEF"].overall_score < by["b.NEF"].overall_score
+    assert "原图眼部细节" in by["a.NEF"].decision_reason
+
+
+def test_load_photo_keep_full(tmp_path: Path):
+    p = tmp_path / "big.jpg"
+    Image.fromarray(np.random.default_rng(0).integers(0, 255, (1500, 3000, 3), dtype=np.uint8)).save(p)
+    ph = load_photo(p, max_long_side=1000, keep_full=True)
+    assert max(ph.rgb.shape[:2]) == 1000
+    assert ph.full_rgb is not None and ph.full_rgb.shape[:2] == (1500, 3000)
+    assert load_photo(p, max_long_side=1000).full_rgb is None
