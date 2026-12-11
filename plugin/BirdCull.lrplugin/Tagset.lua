@@ -5,6 +5,7 @@ return {
         'com.adobe.filename',
         'com.adobe.rating',
         'com.adobe.separator',
+        'com.birdcull.lightroom.plugin.bc_species',
         'com.birdcull.lightroom.plugin.bc_score',
         'com.birdcull.lightroom.plugin.bc_sharpness',
         'com.birdcull.lightroom.plugin.bc_angle',

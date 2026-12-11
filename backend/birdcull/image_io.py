@@ -32,6 +32,9 @@ class PhotoData:
     camera_key: str = ""
     source_kind: str = "image"  # 'image', 'raw_thumb', 'raw_demosaic'
     dhash: int = 0
+    # Precise mode only: full-resolution decode (embedded full-size JPEG / original image) used to
+    # measure eye sharpness at native resolution. None in standard mode to keep memory low.
+    full_rgb: Optional[np.ndarray] = None
 
 
 def compute_dhash(rgb: np.ndarray, hash_size: int = 8) -> int:
@@ -41,10 +44,7 @@ def compute_dhash(rgb: np.ndarray, hash_size: int = 8) -> int:
     )
     arr = np.asarray(img, dtype=np.int16)
     diff = arr[:, 1:] > arr[:, :-1]
-    value = 0
-    for bit in diff.flatten():
-        value = (value << 1) | int(bit)
-    return value
+    return int.from_bytes(np.packbits(diff.flatten()).tobytes(), "big")
 
 
 def hamming_distance(h1: int, h2: int) -> int:
@@ -102,7 +102,7 @@ def extract_exif_info(path: Path) -> tuple[Optional[float], Optional[int], str]:
     return ts, iso, "|".join(camera_parts)
 
 
-def _load_pil_rgb(path: Path, max_long_side: int = 2048) -> tuple[np.ndarray, str]:
+def _load_pil_rgb(path: Path, max_long_side: Optional[int] = 2048) -> tuple[np.ndarray, str]:
     with Image.open(path) as img:
         if max_long_side and img.format == "JPEG":
             # LibJPEG DCT-domain subsampling: 4x-8x faster decode on 45MP JPEGs
@@ -115,7 +115,7 @@ def _load_pil_rgb(path: Path, max_long_side: int = 2048) -> tuple[np.ndarray, st
 def _load_raw_rgb(
     path: Path,
     min_thumb_long_side: int = 1200,
-    max_long_side: int = 2048,
+    max_long_side: Optional[int] = 2048,
 ) -> tuple[np.ndarray, str]:
     """Extract embedded JPEG from RAW with fast DCT subsampling; fall back to half-size demosaic."""
     import rawpy
@@ -146,17 +146,23 @@ def _load_raw_rgb(
         return np.asarray(rgb, dtype=np.uint8), "raw_demosaic"
 
 
-def load_photo(path: str | Path, max_long_side: int = 2048) -> PhotoData:
-    """Load an image or RAW file non-destructively into RGB numpy array + EXIF info."""
+def load_photo(path: str | Path, max_long_side: int = 2048, keep_full: bool = False) -> PhotoData:
+    """Load an image or RAW file non-destructively into RGB numpy array + EXIF info.
+
+    keep_full=True also keeps the full-resolution decode in `full_rgb` (precise mode). The
+    analysis preview is still capped at `max_long_side`, so all calibrated scores stay comparable.
+    """
     p = Path(path).expanduser().resolve()
     if not p.exists():
         raise FileNotFoundError(f"Photo not found: {p}")
 
     ts, iso, camera_key = extract_exif_info(p)
+    decode_cap = None if keep_full else max_long_side
     if p.suffix.lower() in RAW_EXTENSIONS:
-        rgb, source_kind = _load_raw_rgb(p, max_long_side=max_long_side)
+        rgb, source_kind = _load_raw_rgb(p, max_long_side=decode_cap)
     else:
-        rgb, source_kind = _load_pil_rgb(p, max_long_side=max_long_side)
+        rgb, source_kind = _load_pil_rgb(p, max_long_side=decode_cap)
+    full_rgb = rgb if keep_full else None
 
     # Cap huge images using fast multi-threaded cv2 INTER_AREA (much faster than PIL LANCZOS)
     h, w = rgb.shape[:2]
@@ -178,4 +184,5 @@ def load_photo(path: str | Path, max_long_side: int = 2048) -> PhotoData:
         camera_key=camera_key,
         source_kind=source_kind,
         dhash=compute_dhash(rgb),
+        full_rgb=full_rgb,
     )

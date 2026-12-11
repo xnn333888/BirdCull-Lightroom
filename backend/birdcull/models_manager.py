@@ -20,7 +20,14 @@ from .config import (
     KEYPOINT_MODEL_FILENAME,
     KEYPOINT_MODEL_REPO,
     KEYPOINT_MODEL_SHA256,
+    MODELS_DIR,
     PROJECT_DIR,
+    DEFAULT_SPECIES_MODEL,
+    SPECIES_MODEL_SHA256,
+    SPECIES_SOURCE_FILENAME,
+    SPECIES_SOURCE_REPO,
+    SPECIES_SOURCE_REVISION,
+    SPECIES_SOURCE_SHA256,
     YOLO_MODEL_SHA256,
 )
 
@@ -62,6 +69,7 @@ def _download_verified_weight(
     expected_sha256: str,
     target: Path,
     endpoint: Optional[str] = None,
+    revision: Optional[str] = None,
 ) -> Optional[Path]:
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file():
@@ -89,6 +97,7 @@ def _download_verified_weight(
                 filename=filename,
                 local_dir=str(target.parent),
                 endpoint=ep,
+                revision=revision,
                 force_download=(target.parent / filename).exists(),
             )
             p = Path(downloaded)
@@ -101,6 +110,39 @@ def _download_verified_weight(
         except Exception as exc:
             logger.warning("Download from %s failed: %s", ep, exc)
     return None
+
+
+def ensure_species_model(
+    target: Path = DEFAULT_SPECIES_MODEL,
+    endpoint: Optional[str] = None,
+) -> Optional[Path]:
+    """Download BioCLIP 2 (pinned revision, sha256-verified) and keep only its fp16 image tower."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file() and sha256_file(target) == SPECIES_MODEL_SHA256:
+        return target
+
+    staging = MODELS_DIR / ".cache" / "bioclip-2"
+    source = _download_verified_weight(
+        SPECIES_SOURCE_REPO,
+        SPECIES_SOURCE_FILENAME,
+        SPECIES_SOURCE_SHA256,
+        staging / SPECIES_SOURCE_FILENAME,
+        endpoint,
+        revision=SPECIES_SOURCE_REVISION,
+    )
+    if source is None:
+        return None
+
+    from .species_id import export_visual_fp16
+
+    logger.info("Extracting BioCLIP 2 image tower (fp16) ...")
+    export_visual_fp16(source, target)
+    shutil.rmtree(staging, ignore_errors=True)  # drop the 1.7 GB full checkpoint
+    if sha256_file(target) != SPECIES_MODEL_SHA256:
+        logger.warning("Converted species model failed sha256 verification.")
+        target.unlink(missing_ok=True)
+        return None
+    return target
 
 
 def ensure_keypoint_model(

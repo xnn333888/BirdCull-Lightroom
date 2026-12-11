@@ -10,15 +10,15 @@
 
 ---
 
-## 立即下载（[v0.5.0rc5](https://github.com/xnn333888/BirdCull-Lightroom/releases/tag/v0.5.0rc5) 完整离线版）
+## 立即下载（[v0.5.0rc6](https://github.com/xnn333888/BirdCull-Lightroom/releases/tag/v0.5.0rc6) 完整离线版）
 
 👉 **GitHub Releases 发布页（查看全部版本、更新日志与校验文件）**：https://github.com/xnn333888/BirdCull-Lightroom/releases
 
 | 平台 | 直接下载 | 说明 |
 | --- | --- | --- |
-| **macOS（M 系列芯片）** | [下载 macOS arm64 离线包 (.dmg)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc5/BirdCull-0.5.0rc5-macos-arm64-offline.dmg) | 适用于 M1 / M2 / M3 / M4，支持深度 AI 精评 |
-| **macOS（Intel 芯片）** | [下载 macOS x64 离线包 (.dmg)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc5/BirdCull-0.5.0rc5-macos-x64-offline.dmg) | 适用于 Intel Mac |
-| **Windows 10/11（64 位）** | [下载 Windows x64 离线解压包 (.zip)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc5/BirdCull-0.5.0rc5-windows-x64-offline.zip) | 内含 `setup.exe` + 3 页图文加载说明 PDF |
+| **macOS（M 系列芯片）** | [下载 macOS arm64 离线包 (.dmg)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc6/BirdCull-0.5.0rc6-macos-arm64-offline.dmg) | 适用于 M1 / M2 / M3 / M4，支持深度 AI 精评 |
+| **macOS（Intel 芯片）** | [下载 macOS x64 离线包 (.dmg)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc6/BirdCull-0.5.0rc6-macos-x64-offline.dmg) | 适用于 Intel Mac |
+| **Windows 10/11（64 位）** | [下载 Windows x64 离线解压包 (.zip)](https://github.com/xnn333888/BirdCull-Lightroom/releases/download/v0.5.0rc6/BirdCull-0.5.0rc6-windows-x64-offline.zip) | 内含 `setup.exe` + 3 页图文加载说明 PDF |
 
 ---
 
@@ -42,6 +42,8 @@
 - **不离开 Lightroom Classic**：原生设置弹窗 + 原生实时悬浮监控小窗，逐张显示中文 **留用 / 次优 / 排除理由**，自动写入星级、Pick/Reject 旗标、中文层级关键词及右侧专属元数据面板。
 - **懂拍鸟的核心指标**：综合评估鸟眼锐度（含远拍小鸟尺寸补偿与高 ISO 折算）、正面直视 / 侧脸眼神、飞版展翅姿态、背景虚化干净度与连拍自动分组优选。
 - **安静省心**：全离线运行，空闲 15 分钟自动释放模型显存；在 Lightroom Classic 中发起筛片时自动静默唤醒后台引擎。
+- **识别鸟种（离线）**：内置 BioCLIP 2 模型与中国鸟类名录（1,365 种，IOC 15.2 中文名），每个连拍组识别一次，写入「鸟类筛片 > 鸟种 > 游隼」关键词和右侧「BirdCull 鸟种」字段；把握度不足 50% 时只在面板显示候选，不写关键词。
+- **精细筛片模式**：多尺度 + 切块检测远处小鸟，原图分辨率比较连拍组内的鸟眼锐度，适合要从一组连拍里挑出眼睛最实的那张。
 - **可选深度精评（Apple Silicon）**：从上千张筛到最后 30 张以内决赛片时，可切换本地大模型（`Qwen2.5-VL-7B`）逐张写细评。
 
 ---
@@ -49,12 +51,13 @@
 <details>
 <summary><b>技术细节与开发者指南（源码安装 / 本地构建 / 项目结构）</b></summary>
 
-### 识别管线
+### 识别管线（标准 / 精细模式）
 1. **并发非破坏性预览读取**：多线程预读 + `rawpy` 内嵌 JPEG 提取 + OpenCV。
 2. **YOLO11l-seg 实例分割**：640px 首扫 + 远拍小鸟 1024px 补救，避免前景芦苇抢框。
 3. **CUB-200 ResNet50 鸟眼关键点**：计算尺寸与高 ISO 折算后的头部锐度，判定 `正面直视 / 侧脸有眼神 / 背影或无眼`。
 4. **SuperFlier EfficientNet-B3**：区分 `飞版展翅 / 停栖`。
 5. **背景干净度、构图与连拍分组**：基于分割掩码评估虚化杂乱度，并按 EXIF 毫秒时间 + dHash 聚合连拍组择优。
+6. **鸟种识别**：BioCLIP 2（ViT-L/14，MIT）图像端 + 预计算的中国鸟类名录文本特征，零样本识别，每个连拍组只在最佳一张上运行。名录由 `packaging/species/` 下的脚本从 IOC World Bird List 生成。
 
 ### 插件与日志路径
 - **macOS**：插件位于 `~/Library/Application Support/Adobe/Lightroom/Modules/BirdCull.lrplugin`，日志位于 `~/Library/Application Support/BirdCull/logs`。

@@ -220,7 +220,10 @@ def main() -> None:
     shutil.copy2(ROOT / "packaging" / "licenses" / "GPL-3.0.txt", stage)
     (stage / "ThirdPartyModels.txt").write_text(
         "Ultralytics YOLO11 (AGPL-3.0): https://huggingface.co/Ultralytics/YOLO11\n"
-        "SuperPicky models (GPL-3.0): https://huggingface.co/jamesphotography/SuperPicky-models\n",
+        "SuperPicky models (GPL-3.0): https://huggingface.co/jamesphotography/SuperPicky-models\n"
+        "BioCLIP 2 image tower (MIT): https://huggingface.co/imageomics/bioclip-2\n"
+        "Bird names: IOC World Bird List v15.2 (CC BY 3.0), Gill F, D Donsker & P Rasmussen (Eds), "
+        "doi:10.14344/IOC.ML.15.2, https://www.worldbirdnames.org/\n",
         encoding="utf-8",
     )
     subprocess.run([sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", payload], cwd=ROOT, check=True)

@@ -16,7 +16,13 @@ from .config import (
     IMAGE_EXTENSIONS,
     CullConfig,
 )
-from .models_manager import ensure_flight_model, ensure_keypoint_model, ensure_vlm_model, ensure_yolo_model
+from .models_manager import (
+    ensure_flight_model,
+    ensure_keypoint_model,
+    ensure_species_model,
+    ensure_vlm_model,
+    ensure_yolo_model,
+)
 
 
 def _collect_photos(target: Path, recursive: bool = False) -> List[str]:
@@ -66,7 +72,14 @@ def cmd_download_models(args: argparse.Namespace) -> int:
     else:
         print("    WARN: SuperFlier download failed; fast flight tagging will be skipped.")
 
-    if args.require_standard and not (kp_path and fl_path):
+    print(">>> 3b/4 Checking BioCLIP 2 bird species model (China list) ...")
+    sp_path = ensure_species_model(endpoint=args.hf_endpoint)
+    if sp_path:
+        print(f"    OK: {sp_path}")
+    else:
+        print("    WARN: Species model download failed; species keywords will be skipped.")
+
+    if args.require_standard and not (kp_path and fl_path and sp_path):
         print("标准筛片模型下载不完整。请检查网络后重试。", file=sys.stderr)
         return 1
 
@@ -150,7 +163,7 @@ def main() -> int:
 
     p_scan = sub.add_parser("scan", help="Batch-cull a photo folder and optionally write .xmp sidecars")
     p_scan.add_argument("path", help="Photo file or folder path")
-    p_scan.add_argument("--mode", choices=["standard", "deep", "fast", "full"], default="standard")
+    p_scan.add_argument("--mode", choices=["standard", "precise", "deep", "fast", "full"], default="standard")
     p_scan.add_argument("--vlm-size", choices=["7b", "3b"], default="7b")
     p_scan.add_argument("--burst-gap", type=float, default=3.0)
     p_scan.add_argument("--top-k", type=int, default=2)
