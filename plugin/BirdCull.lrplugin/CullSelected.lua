@@ -22,6 +22,20 @@ local KeywordHelper = require 'KeywordHelper'
 
 local DEFAULT_SERVER_URL = 'http://127.0.0.1:8765'
 
+-- Deep AI review exists on Apple Silicon Macs (MLX) and in the Windows NVIDIA
+-- edition, which installs llama-server into %LOCALAPPDATA%\BirdCull\llama.
+-- Elsewhere the option is not offered at all.
+local function deepReviewAvailable()
+    if MAC_ENV then
+        return true
+    end
+    if WIN_ENV then
+        local localAppData = os.getenv('LOCALAPPDATA') or ''
+        return localAppData ~= '' and LrFileUtils.exists(localAppData .. '\\BirdCull\\llama\\llama-server.exe') == 'file'
+    end
+    return false
+end
+
 local function getPrefs()
     local prefs = LrPrefs.prefsForPlugin()
     if not prefs.serverUrl or prefs.serverUrl == '' then
@@ -51,7 +65,23 @@ local function showConfigDialog(photoCount, prefs)
         local f = LrView.osFactory()
         local props = LrBinding.makePropertyTable(context)
 
+        local deepOk = deepReviewAvailable()
         props.mode = tostring(prefs.mode or 'standard')
+        if props.mode == 'deep' and not deepOk then
+            props.mode = 'standard'
+        end
+        local modeItems = {
+            { title = '标准高速筛片（推荐 · 鸟眼锐度 + 正面朝向 + 飞版 + 背景虚化 + 连拍优选）', value = 'standard' },
+            { title = '精细筛片（更准 · 多尺度找小鸟 + 原图分辨率比鸟眼锐度，约慢 3～5 倍）', value = 'precise' },
+        }
+        if deepOk then
+            table.insert(modeItems, {
+                title = WIN_ENV
+                    and '深度 AI 精评（NVIDIA 显卡跑本地大模型写细评，首次需下载约 6 GB，建议 30 张以内决赛片）'
+                    or '深度 AI 精评（加跑本地大模型写细评，较慢，仅建议用于 30 张以内决赛片）',
+                value = 'deep',
+            })
+        end
         props.vlmModel = tostring(prefs.vlmModel or 'mlx-community/Qwen2.5-VL-7B-Instruct-4bit')
         props.burstGapSeconds = tostring(prefs.burstGapSeconds or 3.0)
         props.burstTopK = tostring(prefs.burstTopK or 1)
@@ -83,11 +113,7 @@ local function showConfigDialog(photoCount, prefs)
                     f:static_text { title = '分析引擎:', width = 95, alignment = 'right' },
                     f:popup_menu {
                         value = LrView.bind 'mode',
-                        items = {
-                            { title = '标准高速筛片（推荐 · 鸟眼锐度 + 正面朝向 + 飞版 + 背景虚化 + 连拍优选）', value = 'standard' },
-                            { title = '精细筛片（更准 · 多尺度找小鸟 + 原图分辨率比鸟眼锐度，约慢 3～5 倍）', value = 'precise' },
-                            { title = '深度 AI 精评（加跑本地大模型写细评，较慢，仅建议用于 30 张以内决赛片）', value = 'deep' },
-                        },
+                        items = modeItems,
                     },
                 },
                 f:row {
@@ -424,7 +450,7 @@ local function runCullWorkflow()
         cfg.identify_species = false
     end
     if health.deep_supported == false and (cfg.mode == 'deep' or cfg.mode == 'full') then
-        LrDialogs.message('BirdCull', '深度 AI 精评需要 Apple Silicon，请选择标准筛片。', 'info')
+        LrDialogs.message('BirdCull', '这个版本不含深度 AI 精评（需要 Apple 芯片的 Mac，或 Windows NVIDIA 显卡版），请选择标准或精细筛片。', 'info')
         return
     end
 

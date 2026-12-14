@@ -161,7 +161,7 @@
             <option value="deep">深度 AI 精评（加跑本地 Qwen2.5-VL-7B，仅建议最后 30 张以内决赛片）</option>
           </select>
         </label>
-        <label class="field">VLM:
+        <label class="field" id="vlmField">VLM:
           <select id="vlmSelect">
             <option value="mlx-community/Qwen2.5-VL-7B-Instruct-4bit" selected>Qwen2.5-VL-7B-4bit（更准）</option>
             <option value="mlx-community/Qwen2.5-VL-3B-Instruct-4bit">Qwen2.5-VL-3B-4bit（更快）</option>
@@ -228,7 +228,18 @@
         const res = await fetch('/health');
         const data = await res.json();
         $('healthText').textContent = `本地引擎正常 · YOLO:${data.yolo_ready ? '就绪' : '未就绪'} · 鸟眼关键点:${data.keypoint_ready ? '就绪' : '降级'} · 飞版模型:${data.flight_ready ? '就绪' : '降级'}`;
-        $('modeSelect').querySelector('[value="deep"]').disabled = !data.deep_supported;
+        // Offer deep review only where it can run; the MLX model choice applies to Macs only.
+        const deepOpt = $('modeSelect').querySelector('[value="deep"]');
+        if (!deepOpt) {
+          // already removed on an earlier check
+        } else if (!data.deep_supported) {
+          if ($('modeSelect').value === 'deep') $('modeSelect').value = 'standard';
+          deepOpt.remove();
+          $('vlmField').hidden = true;
+        } else if (data.deep_backend === 'llama') {
+          deepOpt.textContent = '深度 AI 精评（NVIDIA 显卡跑本地 Qwen2.5-VL-7B，首次需下载约 6 GB，建议 30 张以内决赛片）';
+          $('vlmField').hidden = true;
+        }
         $('pickFolderBtn').hidden = !data.folder_picker_supported;
         $('openFinderBtn').hidden = !data.folder_picker_supported;
       } catch (e) {

@@ -48,6 +48,21 @@ def main() -> None:
 
         guesses = SpeciesIdentifier().identify(np.full((180, 240, 3), 128, dtype=np.uint8))
         assert len(guesses) == 3 and 0.0 < guesses[0].prob <= 1.0, guesses
+        # Windows NVIDIA edition: deep review must be offered and its server must start.
+        # (CI has no GPU, so this checks the binaries load, not CUDA itself.)
+        if os.environ.get("BIRDCULL_EXPECT_DEEP") == "llama":
+            import subprocess
+
+            from birdcull.config import LLAMA_SERVER_EXE
+
+            assert health["deep_supported"] and health["deep_backend"] == "llama", health
+            out = subprocess.run(
+                [str(LLAMA_SERVER_EXE), "--version"], capture_output=True, text=True, timeout=120
+            )
+            print("llama-server --version:", (out.stdout + out.stderr).strip()[-400:])
+            assert out.returncode == 0, out.returncode
+        else:
+            assert health["deep_backend"] in (None, "mlx"), health
         print(f"BirdCull {__version__} smoke test passed ({os.name})")
 
 

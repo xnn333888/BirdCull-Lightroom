@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
+import urllib.request
 import platform
 import plistlib
 import shutil
@@ -21,6 +24,18 @@ WINDOWS_GUIDE_PDF_NAME = "Windows安装与Lightroom插件加载图解.pdf"
 WINDOWS_GUIDE_TXT_SRC = ROOT / "packaging" / "windows" / "安装与使用说明.txt"
 WINDOWS_GUIDE_TXT_NAME = "安装与使用说明.txt"
 MACOS_GUIDE_TXT_SRC = ROOT / "packaging" / "macos" / "macOS安装说明.txt"
+
+# Windows editions: "standard" (no deep review) and "nvidia", which adds a CUDA build
+# of llama.cpp's llama-server for deep AI review on NVIDIA cards with 8 GB+ VRAM.
+EDITION = os.environ.get("BIRDCULL_EDITION", "standard")
+LLAMA_CPP_REPO = "ggml-org/llama.cpp"
+LLAMA_CPP_TAG = "b13263"
+# CUDA 12.x builds need a recent NVIDIA driver but no CUDA toolkit; the matching
+# cudart package supplies the runtime DLLs.
+LLAMA_CPP_ASSETS = (
+    re.compile(r"llama-b\d+-bin-win-cuda-(12\.\d+)-x64\.zip"),
+    re.compile(r"cudart-llama-bin-win-cuda-(12\.\d+)-x64\.zip"),
+)
 
 MACOS_APP_SCRIPT = """on run
     set appPath to POSIX path of (path to me)
@@ -190,6 +205,56 @@ def create_windows_zip(setup_exe: Path, zip_path: Path, folder_name: str, guide_
     return zip_path
 
 
+def _github_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
+
+
+def fetch_llama_cpp(target: Path, scratch: Path) -> None:
+    """Download the pinned llama.cpp CUDA build, verify GitHub's sha256 digests, unpack to target."""
+    release = _github_json(f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/tags/{LLAMA_CPP_TAG}")
+    assets = release["assets"]
+    chosen = []
+    cuda = None
+    for pattern in LLAMA_CPP_ASSETS:
+        matches = sorted(
+            (a for a in assets if (m := pattern.fullmatch(a["name"])) and (cuda is None or m.group(1) == cuda)),
+            key=lambda a: a["name"],
+        )
+        if not matches:
+            raise SystemExit(f"llama.cpp {LLAMA_CPP_TAG}: no asset matches {pattern.pattern}")
+        asset = matches[0]
+        cuda = pattern.fullmatch(asset["name"]).group(1)
+        chosen.append(asset)
+    target.mkdir(parents=True)
+    for asset in chosen:
+        digest = asset.get("digest") or ""
+        if not digest.startswith("sha256:"):
+            raise SystemExit(f"{asset['name']} has no sha256 digest to verify against")
+        archive = scratch / asset["name"]
+        print(f"Downloading {asset['name']} ({asset['size'] / 2**20:.0f} MB)")
+        urllib.request.urlretrieve(asset["browser_download_url"], archive)
+        with archive.open("rb") as fh:
+            got = hashlib.file_digest(fh, "sha256").hexdigest()
+        if got != digest.removeprefix("sha256:"):
+            raise SystemExit(f"{asset['name']}: sha256 {got} does not match {digest}")
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(target)
+        archive.unlink()
+    # Some releases nest the files in a folder; flatten so llama-server.exe is at the top.
+    if not (target / "llama-server.exe").is_file():
+        nested = next(target.rglob("llama-server.exe"), None)
+        if nested is None:
+            raise SystemExit("llama-server.exe not found in the llama.cpp release")
+        for item in nested.parent.iterdir():
+            shutil.move(str(item), target / item.name)
+    print(f"llama.cpp {LLAMA_CPP_TAG} (CUDA {cuda}) unpacked: {sorted(p.name for p in target.iterdir())}")
+
+
 def main() -> None:
     macos = sys.platform == "darwin"
     if not (macos or sys.platform == "win32"):
@@ -199,7 +264,10 @@ def main() -> None:
     if machine not in ("arm64", "amd64", "x86_64") or (not macos and arch != "x64"):
         raise SystemExit(f"Unsupported build architecture: {machine}")
     platform_name = "macos" if macos else "windows"
-    name = f"BirdCull-{VERSION}-{platform_name}-{arch}-offline"
+    if EDITION not in ("standard", "nvidia") or (macos and EDITION != "standard"):
+        raise SystemExit(f"Unsupported edition for {platform_name}: {EDITION}")
+    edition_suffix = "" if EDITION == "standard" else f"-{EDITION}"
+    name = f"BirdCull-{VERSION}-{platform_name}-{arch}{edition_suffix}-offline"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     # NSIS uses Windows APIs with MAX_PATH limits when reading the runtime tree.
@@ -223,9 +291,19 @@ def main() -> None:
         "SuperPicky models (GPL-3.0): https://huggingface.co/jamesphotography/SuperPicky-models\n"
         "BioCLIP 2 image tower (MIT): https://huggingface.co/imageomics/bioclip-2\n"
         "Bird names: IOC World Bird List v15.2 (CC BY 3.0), Gill F, D Donsker & P Rasmussen (Eds), "
-        "doi:10.14344/IOC.ML.15.2, https://www.worldbirdnames.org/\n",
+        "doi:10.14344/IOC.ML.15.2, https://www.worldbirdnames.org/\n"
+        + (
+            f"llama.cpp {LLAMA_CPP_TAG} CUDA build (MIT): https://github.com/{LLAMA_CPP_REPO}\n"
+            "NVIDIA CUDA runtime DLLs, redistributed with llama.cpp under the NVIDIA CUDA EULA\n"
+            "Deep-review model, downloaded on first use (Apache-2.0): "
+            "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF\n"
+            if EDITION == "nvidia" else ""
+        ),
         encoding="utf-8",
     )
+    if EDITION == "nvidia":
+        fetch_llama_cpp(payload / "llama", scratch)
+        os.environ["BIRDCULL_EXPECT_DEEP"] = "llama"
     subprocess.run([sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", payload], cwd=ROOT, check=True)
     python = build_runtime(payload, scratch, macos, macos and arch == "x64")
     verify_offline(payload, python, scratch, in_place=macos)

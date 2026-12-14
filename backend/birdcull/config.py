@@ -13,8 +13,34 @@ PROJECT_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("BIRDCULL_DATA_DIR", PROJECT_DIR)).expanduser().resolve()
 MODELS_DIR = DATA_DIR / "models"
 CACHE_DIR = DATA_DIR / "cache"
-DEEP_MODE_SUPPORTED = sys.platform == "darwin" and platform.machine() == "arm64"
 HF_CACHE_DIR = CACHE_DIR / "huggingface"
+
+# Deep AI review runs Qwen2.5-VL locally through one of two backends:
+#   "mlx"   - Apple Silicon Macs (mlx-vlm, Metal).
+#   "llama" - the Windows NVIDIA edition, which bundles a CUDA build of llama.cpp's
+#             llama-server in DATA_DIR/llama (BIRDCULL_LLAMA_SERVER overrides the path).
+LLAMA_SERVER_EXE = Path(
+    os.environ.get(
+        "BIRDCULL_LLAMA_SERVER",
+        DATA_DIR / "llama" / ("llama-server.exe" if sys.platform == "win32" else "llama-server"),
+    )
+)
+
+
+def detect_deep_backend() -> Optional[str]:
+    if sys.platform == "darwin" and platform.machine() == "arm64":
+        return "mlx"
+    if LLAMA_SERVER_EXE.is_file():
+        return "llama"
+    return None
+
+
+DEEP_BACKEND = detect_deep_backend()
+DEEP_MODE_SUPPORTED = DEEP_BACKEND is not None
+DEEP_UNSUPPORTED_MESSAGE = (
+    "这个版本不含深度 AI 精评（需要 Apple 芯片的 Mac，或 Windows NVIDIA 显卡版），"
+    "请选择标准或精细筛片。"
+)
 
 # Keep HuggingFace & Ultralytics caches inside the project directory by default
 os.environ.setdefault("HF_HOME", str(HF_CACHE_DIR))
@@ -27,6 +53,17 @@ DEFAULT_KEYPOINT_MODEL = MODELS_DIR / "cub200_keypoint_resnet50_slim.pth"
 DEFAULT_FLIGHT_MODEL = MODELS_DIR / "superFlier_efficientnet.pth"
 DEFAULT_VLM_MODEL = "mlx-community/Qwen2.5-VL-7B-Instruct-4bit"
 FAST_VLM_MODEL = "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"
+
+# llama.cpp backend: the same Qwen2.5-VL-7B at 4-bit (Q4_K_M), with its f16 vision
+# encoder. About 5.8 GB on disk and ~6.5 GB of VRAM, so it fits 8 GB cards.
+# Checksums are the Hugging Face LFS sha256 of each file.
+GGUF_VLM_REPO = "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF"
+GGUF_VLM_DIR = MODELS_DIR / "qwen2.5-vl-7b-gguf"
+GGUF_VLM_MODEL_FILENAME = "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf"
+GGUF_VLM_MODEL_SHA256 = "9258bf05b12686d097ff3b6b18d968ab393649780aa2b3cd67fec43d50554392"
+GGUF_VLM_MMPROJ_FILENAME = "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf"
+GGUF_VLM_MMPROJ_SHA256 = "c24a7f5fcfc68286f0a217023b6738e73bea4f11787a43e8238d4bb1b8604cde"
+GGUF_VLM_LABEL = "Qwen2.5-VL-7B-Instruct Q4_K_M (llama.cpp)"
 
 KEYPOINT_MODEL_REPO = "jamesphotography/SuperPicky-models"
 KEYPOINT_MODEL_FILENAME = "cub200_keypoint_resnet50_slim.pth"
