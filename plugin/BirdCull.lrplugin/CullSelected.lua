@@ -167,6 +167,18 @@ local function showConfigDialog(photoCount, prefs)
     return confirmed, cfg
 end
 
+local function formatSpecies(item)
+    if not item.species_zh or item.species_zh == '' then
+        return ''
+    end
+    local species = string.format('%s (%.0f%%)', item.species_zh, (tonumber(item.species_confidence) or 0) * 100)
+    local alts = item.species_candidates or {}
+    if #alts > 1 then
+        species = species .. ' · 次选：' .. table.concat(alts, '，', 2)
+    end
+    return species
+end
+
 local function effectiveAngle(item)
     local s2 = item.stage2 or {}
     local s1 = item.stage1 or {}
@@ -221,17 +233,16 @@ local function applyResultsToCatalog(catalog, photoByPath, results, cfg, onProgr
                                 photo:setPropertyForPlugin(_PLUGIN, 'bc_pose', tostring(effectivePose(item)))
                                 photo:setPropertyForPlugin(_PLUGIN, 'bc_burst',
                                     string.format('%s (#%d/%d)', tostring(item.burst_id or ''), item.burst_rank or 1, item.burst_size or 1))
-                                local species = ''
-                                if item.species_zh and item.species_zh ~= '' then
-                                    species = string.format('%s (%.0f%%)', item.species_zh, (tonumber(item.species_confidence) or 0) * 100)
-                                    local alts = item.species_candidates or {}
-                                    if #alts > 1 then
-                                        species = species .. ' · 次选：' .. table.concat(alts, '，', 2)
-                                    end
-                                end
-                                photo:setPropertyForPlugin(_PLUGIN, 'bc_species', species)
                                 photo:setPropertyForPlugin(_PLUGIN, 'bc_summary',
                                     tostring((item.decision_reason and item.decision_reason ~= '') and item.decision_reason or item.summary or ''))
+                            end)
+                        end
+
+                        -- Species is written whether or not the rating/panel option is on,
+                        -- so turning off star ratings does not hide the species result.
+                        if cfg.identify_species then
+                            LrTasks.pcall(function()
+                                photo:setPropertyForPlugin(_PLUGIN, 'bc_species', formatSpecies(item))
                             end)
                         end
 
@@ -398,6 +409,19 @@ local function runCullWorkflow()
     if health.yolo_ready == false then
         LrDialogs.message('BirdCull 模型未就绪', '请重新运行 BirdCull 安装程序下载模型。', 'warning')
         return
+    end
+    if cfg.identify_species and health.species_ready == false then
+        local choice = LrDialogs.confirm(
+            'BirdCull 鸟种识别模型未安装',
+            '本机没有找到鸟种识别模型，这次筛片将跳过鸟种识别（其余筛片照常进行）。\n\n'
+                .. '请重新运行 BirdCull 安装程序以补齐模型。',
+            '继续筛片（不识别鸟种）',
+            '取消'
+        )
+        if choice ~= 'ok' then
+            return
+        end
+        cfg.identify_species = false
     end
     if health.deep_supported == false and (cfg.mode == 'deep' or cfg.mode == 'full') then
         LrDialogs.message('BirdCull', '深度 AI 精评需要 Apple Silicon，请选择标准筛片。', 'info')

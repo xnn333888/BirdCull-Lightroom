@@ -55,6 +55,8 @@ Section "BirdCull and Lightroom Classic plug-in"
 
     CreateShortCut "$SMPROGRAMS\BirdCull.lnk" "${PowerShell}" '${LaunchArgs}'
     CreateShortCut "$SMPROGRAMS\BirdCull 使用说明（图文）.lnk" "$INSTDIR\Windows安装与Lightroom插件加载图解.pdf"
+    SetOutPath "$INSTDIR"
+    File "Uninstall.ps1"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "${UninstallKey}" "DisplayName" "BirdCull"
     WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${BirdCullVersion}"
@@ -68,9 +70,14 @@ SectionEnd
 Function un.onInit
     SetShellVarContext current
     SetRegView 64
+    MessageBox MB_OKCANCEL|MB_ICONQUESTION "卸载将停止 BirdCull 后台引擎，并删除运行环境、模型、日志和 Lightroom Classic 插件。$\r$\n已写入 Lightroom 目录的星级、旗标和关键词会保留。$\r$\n$\r$\n请先退出 Lightroom Classic，然后点「确定」继续。" /SD IDOK IDOK +2
+        Abort
 FunctionEnd
 
 Section "Uninstall"
+    ${DisableX64FSRedirection}
+    ExecWait '"${PowerShell}" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Uninstall.ps1"'
+    ${EnableX64FSRedirection}
     Delete "$SMPROGRAMS\BirdCull.lnk"
     Delete "$SMPROGRAMS\BirdCull 使用说明（图文）.lnk"
     Delete "$SMSTARTUP\BirdCull.lnk"
@@ -84,6 +91,9 @@ Section "Uninstall"
     Delete "$INSTDIR\ThirdPartyModels.txt"
     Delete "$INSTDIR\GPL-3.0.txt"
     RMDir /r "$INSTDIR\payload"
+    Delete "$INSTDIR\Uninstall.ps1"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
+    ; Runtimes, models (including any downloaded deep-mode model), logs and settings.
+    RMDir /r "$LOCALAPPDATA\BirdCull"
 SectionEnd

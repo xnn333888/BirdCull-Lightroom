@@ -29,5 +29,6 @@ Lightroom Classic 插件本身（Lua）无法直接运行 AI 视觉模型，需�
 --------------------------------------------------------------------
 - 日志目录：~/Library/Application Support/BirdCull/logs/
 - 如需卸载：将「应用程序/BirdCull.app」移到废纸篓，并可删除
-  ~/Library/LaunchAgents/com.birdcull.server.plist 与
-  ~/Library/Application Support/BirdCull。
+  ~/Library/LaunchAgents/com.birdcull.server.plist、
+  ~/Library/Application Support/BirdCull 与
+  ~/Library/Application Support/Adobe/Lightroom/Modules/BirdCull.lrplugin，然后重启电脑。

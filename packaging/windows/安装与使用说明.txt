@@ -41,5 +41,8 @@ BirdCull Windows 离线安装包 — 安装与 Lightroom Classic 加载说明
 - 网页端入口：安装后可从「开始菜单 → BirdCull」打开本地网页 http://127.0.0.1:8765/
   （适合非 Lightroom Classic 用户直接按文件夹筛片，勾选「写入 XMP」可导出星级和标记）。
 - 日志位置：%LOCALAPPDATA%\BirdCull\logs\（含 install.log / server.err.log）。
-- 卸载方式：在 Windows「设置 → 应用」中搜索 BirdCull 卸载，或运行
-  %LOCALAPPDATA%\BirdCull\setup\Uninstall.exe。
+- 升级：先退出 Lightroom Classic，直接运行新版 setup.exe 覆盖安装即可，无需先卸载；
+  旧版运行环境会自动清理，Lightroom 中的设置会保留。
+- 卸载：先退出 Lightroom Classic，在 Windows「设置 → 应用」中搜索 BirdCull 卸载，或运行
+  %LOCALAPPDATA%\BirdCull\setup\Uninstall.exe。卸载会停止后台引擎，并删除运行环境、模型、
+  日志和 Lightroom 插件；已写入 Lightroom 目录的星级、旗标和关键词会保留。

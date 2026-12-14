@@ -18,6 +18,22 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OpenBirdCull.ps1') -Destination $DataDir -Force
     & (Join-Path $DataDir 'OpenBirdCull.ps1') -Background -Restart
 
+    # The new engine is running; remove runtimes left by earlier versions.
+    # Failure here (a file still in use) must not fail the upgrade.
+    $Current = (Get-Content -LiteralPath (Join-Path $DataDir 'runtime-path') -Raw -Encoding UTF8).TrimEnd("`r", "`n")
+    $Runtimes = Join-Path $DataDir 'runtimes'
+    $OldRuntimes = @(Get-ChildItem -LiteralPath $Runtimes -Directory -Filter 'python-*' -ErrorAction SilentlyContinue |
+        Where-Object { -not $Current.StartsWith($_.FullName + '\', [StringComparison]::OrdinalIgnoreCase) })
+    $Legacy = Join-Path $DataDir 'runtime'
+    if ((Test-Path -LiteralPath $Legacy) -and -not $Current.StartsWith($Legacy + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        $OldRuntimes += Get-Item -LiteralPath $Legacy
+    }
+    foreach ($Old in $OldRuntimes) {
+        Write-Host "Removing old runtime $($Old.FullName)"
+        Remove-Item -LiteralPath $Old.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $Old.FullName) { Write-Warning "Could not fully remove $($Old.FullName)" }
+    }
+
     $Modules = Join-Path $env:APPDATA 'Adobe\Lightroom\Modules'
     $Plugin = Join-Path $Modules 'BirdCull.lrplugin'
     New-Item -ItemType Directory -Force -Path $Modules | Out-Null
@@ -25,7 +41,11 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'payload\plugin\BirdCull.lrplugin') -Destination $Stage -Recurse
     try {
         if (Get-Item -LiteralPath $Plugin -Force -ErrorAction SilentlyContinue) {
-            $Backup = Join-Path $DataDir ('plugin-backups\' + [guid]::NewGuid())
+            # Keep only the backup of the plug-in this install replaces.
+            $Backups = Join-Path $DataDir 'plugin-backups'
+            Get-ChildItem -LiteralPath $Backups -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+            $Backup = Join-Path $Backups ([guid]::NewGuid())
             New-Item -ItemType Directory -Force -Path $Backup | Out-Null
             Move-Item -LiteralPath $Plugin -Destination $Backup
         }
