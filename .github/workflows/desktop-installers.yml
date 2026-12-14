@@ -53,6 +53,7 @@ jobs:
         run: python packaging/build.py
       - name: Test Windows install, upgrade-in-place and uninstall
         if: runner.os == 'Windows'
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -63,7 +64,9 @@ jobs:
           $data = Join-Path $env:LOCALAPPDATA 'BirdCull'
           $plugin = Join-Path $env:APPDATA 'Adobe\Lightroom\Modules\BirdCull.lrplugin'
           function Install-Once([int]$n) {
-            $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+            # Start-Process -Wait would also wait for the engine the installer leaves running.
+            $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+            $p.WaitForExit()
             if ($p.ExitCode -ne 0) { Get-Content (Join-Path $data 'logs\install.log') -Tail 60; throw "install $n failed: $($p.ExitCode)" }
             $h = Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 10
             if (-not $h.yolo_ready -or -not $h.species_ready) { throw "install ${n}: engine not ready: $($h | ConvertTo-Json -Compress)" }
@@ -75,7 +78,7 @@ jobs:
           if ($runtimes.Count -ne 1) { throw "expected 1 runtime after upgrade, found $($runtimes.Count): $($runtimes.Name -join ', ')" }
           $backups = @(Get-ChildItem (Join-Path $data 'plugin-backups') -Directory)
           if ($backups.Count -ne 1) { throw "expected 1 plug-in backup, found $($backups.Count)" }
-          Start-Process (Join-Path $data 'setup\Uninstall.exe') -ArgumentList '/S' -Wait
+          (Start-Process (Join-Path $data 'setup\Uninstall.exe') -ArgumentList '/S' -PassThru).WaitForExit()
           for ($i = 0; $i -lt 90 -and ((Test-Path $data) -or (Test-Path $plugin)); $i++) { Start-Sleep 2 }
           if (Test-Path $data) { Get-ChildItem $data -Recurse | Select-Object -First 20 FullName; throw 'data dir left after uninstall' }
           if (Test-Path $plugin) { throw 'plug-in left after uninstall' }
