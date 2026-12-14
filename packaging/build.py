@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -379,11 +380,21 @@ def main() -> None:
         shutil.copy2(MACOS_GUIDE_TXT_SRC, volume / "macOS安装说明.txt")
 
         image = dist / f"{name}.dmg"
-        subprocess.run(
-            ["hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "BirdCull",
-             "-srcfolder", str(volume), str(image)],
-            check=True,
-        )
+        # hdiutil sometimes fails with "Resource busy" while Spotlight or XProtect
+        # still holds the freshly written folder; retry a few times.
+        for attempt in range(1, 6):
+            try:
+                subprocess.run(
+                    ["hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "BirdCull",
+                     "-srcfolder", str(volume), str(image)],
+                    check=True,
+                )
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 5:
+                    raise
+                print(f"hdiutil create failed (attempt {attempt}); retrying in {15 * attempt} s")
+                time.sleep(15 * attempt)
         subprocess.run(["hdiutil", "verify", str(image)], check=True)
         _maybe_notarize_dmg(image)
     else:
