@@ -29,7 +29,9 @@ MACOS_GUIDE_TXT_SRC = ROOT / "packaging" / "macos" / "macOS安装说明.txt"
 # of llama.cpp's llama-server for deep AI review on NVIDIA cards with 8 GB+ VRAM.
 EDITION = os.environ.get("BIRDCULL_EDITION", "standard")
 LLAMA_CPP_REPO = "ggml-org/llama.cpp"
-LLAMA_CPP_TAG = "b13263"
+# Newest published release unless pinned with LLAMA_CPP_TAG=bNNNN. llama.cpp tags
+# every commit, but a release (with binaries) only appears for some of them.
+LLAMA_CPP_TAG = os.environ.get("LLAMA_CPP_TAG", "")
 # CUDA 12.x builds need a recent NVIDIA driver but no CUDA toolkit; the matching
 # cudart package supplies the runtime DLLs.
 LLAMA_CPP_ASSETS = (
@@ -214,9 +216,14 @@ def _github_json(url: str) -> dict:
         return json.load(resp)
 
 
-def fetch_llama_cpp(target: Path, scratch: Path) -> None:
-    """Download the pinned llama.cpp CUDA build, verify GitHub's sha256 digests, unpack to target."""
-    release = _github_json(f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/tags/{LLAMA_CPP_TAG}")
+def fetch_llama_cpp(target: Path, scratch: Path) -> str:
+    """Download a llama.cpp CUDA build, verify GitHub's sha256 digests, unpack to target.
+
+    Returns the release tag used.
+    """
+    api = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases"
+    release = _github_json(f"{api}/tags/{LLAMA_CPP_TAG}" if LLAMA_CPP_TAG else f"{api}/latest")
+    tag = release["tag_name"]
     assets = release["assets"]
     chosen = []
     cuda = None
@@ -226,7 +233,7 @@ def fetch_llama_cpp(target: Path, scratch: Path) -> None:
             key=lambda a: a["name"],
         )
         if not matches:
-            raise SystemExit(f"llama.cpp {LLAMA_CPP_TAG}: no asset matches {pattern.pattern}")
+            raise SystemExit(f"llama.cpp {tag}: no asset matches {pattern.pattern}")
         asset = matches[0]
         cuda = pattern.fullmatch(asset["name"]).group(1)
         chosen.append(asset)
@@ -252,7 +259,8 @@ def fetch_llama_cpp(target: Path, scratch: Path) -> None:
             raise SystemExit("llama-server.exe not found in the llama.cpp release")
         for item in nested.parent.iterdir():
             shutil.move(str(item), target / item.name)
-    print(f"llama.cpp {LLAMA_CPP_TAG} (CUDA {cuda}) unpacked: {sorted(p.name for p in target.iterdir())}")
+    print(f"llama.cpp {tag} (CUDA {cuda}) unpacked: {sorted(p.name for p in target.iterdir())}")
+    return tag
 
 
 def main() -> None:
@@ -291,18 +299,18 @@ def main() -> None:
         "SuperPicky models (GPL-3.0): https://huggingface.co/jamesphotography/SuperPicky-models\n"
         "BioCLIP 2 image tower (MIT): https://huggingface.co/imageomics/bioclip-2\n"
         "Bird names: IOC World Bird List v15.2 (CC BY 3.0), Gill F, D Donsker & P Rasmussen (Eds), "
-        "doi:10.14344/IOC.ML.15.2, https://www.worldbirdnames.org/\n"
-        + (
-            f"llama.cpp {LLAMA_CPP_TAG} CUDA build (MIT): https://github.com/{LLAMA_CPP_REPO}\n"
-            "NVIDIA CUDA runtime DLLs, redistributed with llama.cpp under the NVIDIA CUDA EULA\n"
-            "Deep-review model, downloaded on first use (Apache-2.0): "
-            "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF\n"
-            if EDITION == "nvidia" else ""
-        ),
+        "doi:10.14344/IOC.ML.15.2, https://www.worldbirdnames.org/\n",
         encoding="utf-8",
     )
     if EDITION == "nvidia":
-        fetch_llama_cpp(payload / "llama", scratch)
+        with (stage / "ThirdPartyModels.txt").open("a", encoding="utf-8") as notice:
+            notice.write(
+                f"llama.cpp {fetch_llama_cpp(payload / 'llama', scratch)} CUDA build (MIT): "
+                f"https://github.com/{LLAMA_CPP_REPO}\n"
+                "NVIDIA CUDA runtime DLLs, redistributed with llama.cpp under the NVIDIA CUDA EULA\n"
+                "Deep-review model, downloaded on first use (Apache-2.0): "
+                "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF\n"
+            )
         os.environ["BIRDCULL_EXPECT_DEEP"] = "llama"
     subprocess.run([sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", payload], cwd=ROOT, check=True)
     python = build_runtime(payload, scratch, macos, macos and arch == "x64")
