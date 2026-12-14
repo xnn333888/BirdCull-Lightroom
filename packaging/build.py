@@ -246,10 +246,11 @@ def fetch_llama_cpp(target: Path, scratch: Path) -> str:
     if LLAMA_CPP_TAG:
         releases = [_github_json(f"{api}/tags/{LLAMA_CPP_TAG}")]
     else:
-        # Newest first. Not every release carries binaries, so take the newest that
-        # has a Windows CUDA build, skipping drafts and prereleases.
-        releases = [r for page in (1, 2, 3) for r in _github_json(f"{api}?per_page=50&page={page}")
-                    if not r.get("draft") and not r.get("prerelease")]
+        # Newest first. Not every release carries binaries (llama.cpp publishes its
+        # per-build bNNNN binaries as prereleases), so take the newest with a
+        # Windows CUDA build, skipping drafts.
+        releases = [r for page in (1, 2) for r in _github_json(f"{api}?per_page=30&page={page}")
+                    if not r.get("draft")]
     for release in releases:
         tag = release["tag_name"]
         assets = {a["name"]: a for a in release["assets"]}
