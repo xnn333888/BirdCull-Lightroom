@@ -58,7 +58,7 @@ def _pick_cuda_assets(names: list[str]) -> tuple[str, str]:
         match = [r for r in runtime if _CUDA_VERSION.search(r).group(0).lower() == version]
         if match:
             return build, match[0]
-    raise SystemExit(f"No Windows x64 CUDA build with matching cudart in: {names}")
+    raise LookupError(f"No Windows x64 CUDA build with matching cudart in: {names}")
 
 MACOS_APP_SCRIPT = """on run
     set appPath to POSIX path of (path to me)
@@ -243,11 +243,24 @@ def fetch_llama_cpp(target: Path, scratch: Path) -> str:
     Returns the release tag used.
     """
     api = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases"
-    release = _github_json(f"{api}/tags/{LLAMA_CPP_TAG}" if LLAMA_CPP_TAG else f"{api}/latest")
-    tag = release["tag_name"]
-    assets = {a["name"]: a for a in release["assets"]}
-    print(f"llama.cpp {tag} assets: {sorted(assets)}")
-    build_name, runtime_name = _pick_cuda_assets(list(assets))
+    if LLAMA_CPP_TAG:
+        releases = [_github_json(f"{api}/tags/{LLAMA_CPP_TAG}")]
+    else:
+        # Newest first. Not every release carries binaries, so take the newest that
+        # has a Windows CUDA build, skipping drafts and prereleases.
+        releases = [r for page in (1, 2, 3) for r in _github_json(f"{api}?per_page=50&page={page}")
+                    if not r.get("draft") and not r.get("prerelease")]
+    for release in releases:
+        tag = release["tag_name"]
+        assets = {a["name"]: a for a in release["assets"]}
+        try:
+            build_name, runtime_name = _pick_cuda_assets(list(assets))
+            break
+        except LookupError:
+            print(f"llama.cpp {tag}: no Windows CUDA build ({len(assets)} assets), trying an older release")
+    else:
+        raise SystemExit(f"No llama.cpp release with a Windows CUDA build among {len(releases)} checked")
+    print(f"llama.cpp {tag}: using {build_name} + {runtime_name}")
     chosen = [assets[build_name], assets[runtime_name]]
     cuda = _CUDA_VERSION.search(build_name).group(0)
     target.mkdir(parents=True)
