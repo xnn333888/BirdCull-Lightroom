@@ -1,4 +1,4 @@
-param([switch]$Background, [switch]$Restart)
+param([switch]$Background, [switch]$Restart, [int]$WaitSeconds = 120)
 $ErrorActionPreference = 'Stop'
 $DataDir = Join-Path $env:LOCALAPPDATA 'BirdCull'
 $Marker = Join-Path $DataDir 'runtime-path'
@@ -52,13 +52,19 @@ try {
     if (-not (Test-BirdCull)) {
         $Server = Start-Process -FilePath $Python -ArgumentList @('-m', 'birdcull.cli', 'serve') -WorkingDirectory $DataDir -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Logs 'server.out.log') -RedirectStandardError (Join-Path $Logs 'server.err.log')
         Set-Content -LiteralPath $PidPath -Value $Server.Id
-        for ($Attempt = 0; $Attempt -lt 60 -and -not (Test-BirdCull); $Attempt++) {
+        # The first start after an install can take minutes while antivirus scans
+        # the freshly copied runtime, so wait by time rather than a fixed count.
+        $Deadline = (Get-Date).AddSeconds($WaitSeconds)
+        while ((Get-Date) -lt $Deadline -and -not (Test-BirdCull)) {
             if ($Server.HasExited) { break }
-            Start-Sleep -Seconds 1
+            Start-Sleep -Seconds 2
         }
     }
     if (-not (Test-BirdCull)) {
-        throw "BirdCull did not start. Check port 8765 and $Logs\server.err.log."
+        $ErrLog = Join-Path $Logs 'server.err.log'
+        $Tail = if (Test-Path -LiteralPath $ErrLog) { (Get-Content -LiteralPath $ErrLog -Tail 25 -Encoding UTF8) -join "`n" } else { '' }
+        $State = if ($Server -and $Server.HasExited) { "exited with code $($Server.ExitCode)" } else { "not answering after $WaitSeconds s" }
+        throw "BirdCull engine did not start ($State). Check port 8765 and $ErrLog.`n--- server.err.log (last lines) ---`n$Tail"
     }
     if (-not $Background) { Start-Process $Url }
 } catch {

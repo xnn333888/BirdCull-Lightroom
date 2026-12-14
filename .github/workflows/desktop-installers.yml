@@ -51,6 +51,41 @@ jobs:
           $nsis | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Build and test offline installer
         run: python packaging/build.py
+      - name: Test Windows install, upgrade-in-place and uninstall
+        if: runner.os == 'Windows'
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem dist -Filter '*.zip' | Select-Object -First 1
+          $unz = Join-Path $env:RUNNER_TEMP 'bc-setup'
+          Expand-Archive $zip.FullName $unz -Force
+          $setup = Get-ChildItem $unz -Recurse -Filter '*-setup.exe' | Select-Object -First 1
+          $data = Join-Path $env:LOCALAPPDATA 'BirdCull'
+          $plugin = Join-Path $env:APPDATA 'Adobe\Lightroom\Modules\BirdCull.lrplugin'
+          function Install-Once([int]$n) {
+            # Start-Process -Wait would also wait for the engine the installer leaves running.
+            $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { Get-Content (Join-Path $data 'logs\install.log') -Tail 60; throw "install $n failed: $($p.ExitCode)" }
+            $h = Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 10
+            if (-not $h.yolo_ready -or -not $h.species_ready) { throw "install ${n}: engine not ready: $($h | ConvertTo-Json -Compress)" }
+            if (-not (Test-Path (Join-Path $plugin 'Info.lua'))) { throw "install ${n}: plug-in missing" }
+          }
+          Install-Once 1
+          Install-Once 2
+          $runtimes = @(Get-ChildItem (Join-Path $data 'runtimes') -Directory)
+          if ($runtimes.Count -ne 1) { throw "expected 1 runtime after upgrade, found $($runtimes.Count): $($runtimes.Name -join ', ')" }
+          $backups = @(Get-ChildItem (Join-Path $data 'plugin-backups') -Directory)
+          if ($backups.Count -ne 1) { throw "expected 1 plug-in backup, found $($backups.Count)" }
+          (Start-Process (Join-Path $data 'setup\Uninstall.exe') -ArgumentList '/S' -PassThru).WaitForExit()
+          for ($i = 0; $i -lt 90 -and ((Test-Path $data) -or (Test-Path $plugin)); $i++) { Start-Sleep 2 }
+          if (Test-Path $data) { Get-ChildItem $data -Recurse | Select-Object -First 20 FullName; throw 'data dir left after uninstall' }
+          if (Test-Path $plugin) { throw 'plug-in left after uninstall' }
+          $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$data\*" })
+          if ($left.Count) { throw "engine still running after uninstall" }
+          try { Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 3; throw 'server still answering' } catch { if ($_.Exception.Message -eq 'server still answering') { throw } }
+          Write-Host 'Install, upgrade and uninstall OK'
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
