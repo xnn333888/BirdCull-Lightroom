@@ -394,7 +394,8 @@ def main() -> None:
 
         setup_exe = scratch / f"{name}-setup.exe"
         subprocess.run(
-            ["makensis", f"/DBirdCullVersion={VERSION}", f"/DOutputFile={setup_exe}", str(stage / "BirdCull.nsi")],
+            ["makensis", f"/DBirdCullVersion={VERSION}", f"/DOutputFile={setup_exe}",
+             *(["/DPerFileCompression"] if EDITION == "nvidia" else []), str(stage / "BirdCull.nsi")],
             check=True,
         )
         image = dist / f"{name}.zip"
