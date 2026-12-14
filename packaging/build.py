@@ -34,10 +34,31 @@ LLAMA_CPP_REPO = "ggml-org/llama.cpp"
 LLAMA_CPP_TAG = os.environ.get("LLAMA_CPP_TAG", "")
 # CUDA 12.x builds need a recent NVIDIA driver but no CUDA toolkit; the matching
 # cudart package supplies the runtime DLLs.
-LLAMA_CPP_ASSETS = (
-    re.compile(r"llama-b\d+-bin-win-cuda-(12\.\d+)-x64\.zip"),
-    re.compile(r"cudart-llama-bin-win-cuda-(12\.\d+)-x64\.zip"),
-)
+_CUDA_VERSION = re.compile(r"cuda-?(\d+)(?:\.(\d+))?", re.IGNORECASE)
+
+
+def _pick_cuda_assets(names: list[str]) -> tuple[str, str]:
+    """Pick the Windows x64 CUDA server build and its matching cudart package.
+
+    Asset names have changed across llama.cpp releases (e.g. llama-b5000-bin-win-cuda-12.4-x64.zip,
+    cudart-llama-bin-win-cuda-12.4-x64.zip), so match loosely and prefer CUDA 12, which
+    runs on a wider range of NVIDIA drivers than newer CUDA majors.
+    """
+    def cuda_key(name: str) -> tuple[int, int]:
+        m = _CUDA_VERSION.search(name)
+        major, minor = (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+        return (major == 12, minor)
+
+    win = [n for n in names if n.lower().endswith(".zip") and "win" in n.lower() and "x64" in n.lower()
+           and "cuda" in n.lower()]
+    runtime = sorted((n for n in win if "cudart" in n.lower()), key=cuda_key, reverse=True)
+    builds = sorted((n for n in win if "cudart" not in n.lower()), key=cuda_key, reverse=True)
+    for build in builds:
+        version = _CUDA_VERSION.search(build).group(0).lower()
+        match = [r for r in runtime if _CUDA_VERSION.search(r).group(0).lower() == version]
+        if match:
+            return build, match[0]
+    raise SystemExit(f"No Windows x64 CUDA build with matching cudart in: {names}")
 
 MACOS_APP_SCRIPT = """on run
     set appPath to POSIX path of (path to me)
@@ -224,19 +245,11 @@ def fetch_llama_cpp(target: Path, scratch: Path) -> str:
     api = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases"
     release = _github_json(f"{api}/tags/{LLAMA_CPP_TAG}" if LLAMA_CPP_TAG else f"{api}/latest")
     tag = release["tag_name"]
-    assets = release["assets"]
-    chosen = []
-    cuda = None
-    for pattern in LLAMA_CPP_ASSETS:
-        matches = sorted(
-            (a for a in assets if (m := pattern.fullmatch(a["name"])) and (cuda is None or m.group(1) == cuda)),
-            key=lambda a: a["name"],
-        )
-        if not matches:
-            raise SystemExit(f"llama.cpp {tag}: no asset matches {pattern.pattern}")
-        asset = matches[0]
-        cuda = pattern.fullmatch(asset["name"]).group(1)
-        chosen.append(asset)
+    assets = {a["name"]: a for a in release["assets"]}
+    print(f"llama.cpp {tag} assets: {sorted(assets)}")
+    build_name, runtime_name = _pick_cuda_assets(list(assets))
+    chosen = [assets[build_name], assets[runtime_name]]
+    cuda = _CUDA_VERSION.search(build_name).group(0)
     target.mkdir(parents=True)
     for asset in chosen:
         digest = asset.get("digest") or ""
