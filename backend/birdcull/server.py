@@ -21,7 +21,10 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import (
+    DEEP_BACKEND,
+    DEEP_UNSUPPORTED_MESSAGE,
     DEEP_MODE_SUPPORTED,
+    GGUF_VLM_LABEL,
     DEFAULT_FLIGHT_MODEL,
     DEFAULT_KEYPOINT_MODEL,
     DEFAULT_VLM_MODEL,
@@ -279,13 +282,14 @@ def health() -> JSONResponse:
         "service": "BirdCull",
         "version": __version__,
         "deep_supported": DEEP_MODE_SUPPORTED,
+        "deep_backend": DEEP_BACKEND,
         "folder_picker_supported": sys.platform in ("darwin", "win32"),
         "yolo_ready": DEFAULT_YOLO_MODEL.exists(),
         "keypoint_ready": DEFAULT_KEYPOINT_MODEL.exists(),
         "flight_ready": DEFAULT_FLIGHT_MODEL.exists(),
         "species_ready": _pipeline.species.available,
         "models_loaded": _pipeline.has_loaded_models,
-        "default_vlm": DEFAULT_VLM_MODEL,
+        "default_vlm": GGUF_VLM_LABEL if DEEP_BACKEND == "llama" else DEFAULT_VLM_MODEL,
     }
     return JSONResponse(content=payload)
 
@@ -300,7 +304,7 @@ def _prune_finished_jobs_locked() -> None:
 def create_job(req: JobRequest) -> JSONResponse:
     global _latest_job_id
     if req.config.mode in ("deep", "full") and not DEEP_MODE_SUPPORTED:
-        raise HTTPException(status_code=400, detail="深度 AI 精评需要 Apple Silicon，请选择标准筛片。")
+        raise HTTPException(status_code=400, detail=DEEP_UNSUPPORTED_MESSAGE)
     job_id = uuid.uuid4().hex[:12]
     job = JobState(job_id=job_id, total=len(req.paths))
     with _jobs_lock:

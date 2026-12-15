@@ -1,19 +1,35 @@
-"""Stage 2: Local Apple Silicon MLX-VLM evaluation (Qwen2.5-VL-7B-Instruct-4bit) for head angle, eye contact, pose & aesthetics."""
+"""Stage 2: local Qwen2.5-VL-7B (4-bit) evaluation of head angle, eye contact, pose & aesthetics.
+
+Two backends run the same model and prompt:
+- Stage2VLMEvaluator: Apple Silicon, mlx-vlm on Metal.
+- LlamaServerVLMEvaluator: Windows NVIDIA edition, a bundled llama.cpp ``llama-server``
+  (CUDA build) driven over its local OpenAI-compatible HTTP API.
+"""
 
 from __future__ import annotations
 
+import atexit
+import base64
+import io
 import json
 import logging
 import os
 import re
+import socket
+import subprocess
+import sys
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 from PIL import Image
 
-from .config import DEFAULT_VLM_MODEL, HF_CACHE_DIR, Stage2Result
+from .config import DATA_DIR, DEFAULT_VLM_MODEL, HF_CACHE_DIR, LLAMA_SERVER_EXE, Stage2Result
 
 logger = logging.getLogger(__name__)
 
@@ -210,3 +226,169 @@ class Stage2VLMEvaluator:
         # mlx-vlm >=0.1.25 returns a GenerationResult object with `.text`; older versions return str
         raw_text = output.text if hasattr(output, "text") else str(output)
         return parse_vlm_json(raw_text)
+
+
+def _jpeg_data_url(img: Image.Image, quality: int) -> str:
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _http(url: str, body: Optional[dict] = None, timeout: float = 5.0) -> tuple[int, bytes]:
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    # Loopback only: never route through a system proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class LlamaServerVLMEvaluator:
+    """Qwen2.5-VL through a private llama.cpp ``llama-server`` child process.
+
+    The server is started on a free loopback port when first needed, offloads all
+    layers to the GPU (``-ngl 99``; a CPU-only machine still works, slowly), and is
+    stopped by :meth:`unload` or at exit.
+    """
+
+    # Context: two images (560 px + 336 px, a few hundred visual tokens each),
+    # the ~900-token prompt and a 180-token answer fit comfortably in 4096.
+    CONTEXT = 4096
+    STARTUP_TIMEOUT = 300.0
+    REQUEST_TIMEOUT = 600.0
+
+    def __init__(
+        self,
+        model_id: str = "",
+        server_exe: Path = LLAMA_SERVER_EXE,
+        model_paths: Optional[Callable[[], tuple[Path, Path]]] = None,
+    ):
+        self.model_id = model_id
+        self.server_exe = Path(server_exe)
+        self._model_paths = model_paths
+        self._proc: Optional[subprocess.Popen] = None
+        self._url = ""
+        self._lock = threading.Lock()
+        self._log_path = DATA_DIR / "logs" / "llama-server.log"
+        atexit.register(self.unload)
+
+    # The pipeline checks ``_model`` to know whether a VLM is resident.
+    @property
+    def _model(self) -> Optional[subprocess.Popen]:
+        return self._proc if self._proc is not None and self._proc.poll() is None else None
+
+    def _resolve_models(self) -> tuple[Path, Path]:
+        if self._model_paths is not None:
+            return self._model_paths()
+        from .models_manager import ensure_gguf_vlm_model
+
+        return ensure_gguf_vlm_model()
+
+    def load(self) -> None:
+        with self._lock:
+            if self._model is not None:
+                return
+            if not self.server_exe.is_file():
+                raise RuntimeError(f"未找到 llama-server：{self.server_exe}")
+            model, mmproj = self._resolve_models()
+            port = _free_port()
+            cmd = [
+                str(self.server_exe),
+                "-m", str(model),
+                "--mmproj", str(mmproj),
+                "--host", "127.0.0.1",
+                "--port", str(port),
+                "-c", str(self.CONTEXT),
+                "-ngl", "99",
+                "--parallel", "1",
+                "--no-webui",
+            ]
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            log = open(self._log_path, "ab")
+            flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            logger.info("Starting llama-server: %s", " ".join(cmd))
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                cwd=str(self.server_exe.parent),
+                creationflags=flags,
+            )
+            log.close()
+            self._url = f"http://127.0.0.1:{port}"
+            self._wait_ready()
+            logger.info("llama-server ready at %s", self._url)
+
+    def _wait_ready(self) -> None:
+        deadline = time.monotonic() + self.STARTUP_TIMEOUT
+        while time.monotonic() < deadline:
+            if self._proc is None or self._proc.poll() is not None:
+                code = None if self._proc is None else self._proc.returncode
+                self._proc = None
+                raise RuntimeError(f"llama-server 启动失败（退出码 {code}），详见 {self._log_path}")
+            try:
+                if _http(self._url + "/health", timeout=2)[0] == 200:
+                    return
+            except OSError:
+                pass
+            time.sleep(1.0)
+        self.unload()
+        raise RuntimeError(f"llama-server 在 {self.STARTUP_TIMEOUT:.0f} 秒内未就绪，详见 {self._log_path}")
+
+    def unload(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def evaluate(
+        self,
+        full_rgb: np.ndarray,
+        head_crop_rgb: Optional[np.ndarray] = None,
+    ) -> Stage2Result:
+        self.load()
+        full_img = _resize_pil(full_rgb, max_side=560)
+        head_img = _resize_pil(head_crop_rgb if head_crop_rgb is not None else full_rgb, max_side=336)
+        body = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": _jpeg_data_url(full_img, 88)}},
+                        {"type": "image_url", "image_url": {"url": _jpeg_data_url(head_img, 92)}},
+                        {"type": "text", "text": VLM_PROMPT},
+                    ],
+                }
+            ],
+            "temperature": 0.0,
+            "max_tokens": 180,
+            "cache_prompt": False,
+        }
+        status, raw = _http(self._url + "/v1/chat/completions", body, timeout=self.REQUEST_TIMEOUT)
+        if status != 200:
+            raise RuntimeError(f"llama-server HTTP {status}: {raw[:200]!r}")
+        text = json.loads(raw)["choices"][0]["message"]["content"] or ""
+        return parse_vlm_json(text)
+
+
+def make_vlm_evaluator(model_id: str, backend: Optional[str] = None):
+    """The deep-review evaluator for this machine's backend (see config.DEEP_BACKEND)."""
+    from .config import DEEP_BACKEND
+
+    backend = backend or DEEP_BACKEND
+    if backend == "llama":
+        return LlamaServerVLMEvaluator(model_id=model_id)
+    return Stage2VLMEvaluator(model_id=model_id)

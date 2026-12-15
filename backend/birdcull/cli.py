@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import List
 
 from .config import (
+    DEEP_BACKEND,
     DEEP_MODE_SUPPORTED,
+    DEEP_UNSUPPORTED_MESSAGE,
     DEFAULT_VLM_MODEL,
     FAST_VLM_MODEL,
     IMAGE_EXTENSIONS,
@@ -51,7 +53,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def cmd_download_models(args: argparse.Namespace) -> int:
     if args.vlm != "none" and not DEEP_MODE_SUPPORTED:
-        print("深度 AI 精评需要 Apple Silicon。请使用 --vlm none。", file=sys.stderr)
+        print(DEEP_UNSUPPORTED_MESSAGE + "（请使用 --vlm none）", file=sys.stderr)
         return 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     print(">>> 1/4 Checking YOLO11l-seg model ...")
@@ -83,7 +85,12 @@ def cmd_download_models(args: argparse.Namespace) -> int:
         print("标准筛片模型下载不完整。请检查网络后重试。", file=sys.stderr)
         return 1
 
-    if args.vlm != "none":
+    if args.vlm != "none" and DEEP_BACKEND == "llama":
+        print(">>> 4/4 Pre-downloading optional deep-review model (Qwen2.5-VL-7B GGUF, ~6 GB) ...")
+        from .models_manager import ensure_gguf_vlm_model
+
+        print(f"    OK: {ensure_gguf_vlm_model(endpoint=args.hf_endpoint)[0]}")
+    elif args.vlm != "none":
         model_id = DEFAULT_VLM_MODEL if args.vlm == "7b" else FAST_VLM_MODEL
         print(f">>> 4/4 Pre-downloading optional Apple MLX VLM model ({model_id}) ...")
         vlm_path = ensure_vlm_model(model_id=model_id, endpoint=args.hf_endpoint)
@@ -95,7 +102,7 @@ def cmd_download_models(args: argparse.Namespace) -> int:
 
 def cmd_scan(args: argparse.Namespace) -> int:
     if args.mode in ("deep", "full") and not DEEP_MODE_SUPPORTED:
-        print("深度 AI 精评需要 Apple Silicon。请选择 standard 模式。", file=sys.stderr)
+        print(DEEP_UNSUPPORTED_MESSAGE, file=sys.stderr)
         return 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     from .pipeline import BirdCullPipeline

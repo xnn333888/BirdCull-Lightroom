@@ -120,3 +120,20 @@ def test_macos_applescript_compiles_and_signs(tmp_path: Path):
     )
     assert res.returncode == 0, res.stderr
     build_mod._sign_macos_app(app)
+
+
+def test_offline_payload_installs_and_removes_llama(tmp_path: Path):
+    payload_mod = _load_module("offline_payload_llama", ROOT / "packaging" / "offline_payload.py")
+    payload, data_dir = tmp_path / "payload", tmp_path / "data"
+    (payload / "llama").mkdir(parents=True)
+    (payload / "llama" / "llama-server.exe").write_bytes(b"new")
+    (data_dir / "llama").mkdir(parents=True)
+    (data_dir / "llama" / "stale.dll").write_bytes(b"old")
+
+    payload_mod._install_llama(payload, data_dir)  # NVIDIA edition replaces the folder
+    assert (data_dir / "llama" / "llama-server.exe").read_bytes() == b"new"
+    assert not (data_dir / "llama" / "stale.dll").exists()
+    assert not (data_dir / "llama.new").exists()
+
+    payload_mod._install_llama(tmp_path / "standard-payload", data_dir)  # standard edition removes it
+    assert not (data_dir / "llama").exists()

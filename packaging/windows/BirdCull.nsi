@@ -11,7 +11,14 @@ RequestExecutionLevel user
 Name "BirdCull ${BirdCullVersion}"
 InstallDir "$LOCALAPPDATA\BirdCull\setup"
 OutFile "${OutputFile}"
+; NSIS keeps its data block under 2 GB. Solid compression counts the whole
+; uncompressed payload against that, which the NVIDIA edition (CUDA libraries)
+; exceeds, so it compresses file by file instead.
+!ifdef PerFileCompression
+SetCompressor lzma
+!else
 SetCompressor /SOLID lzma
+!endif
 ShowInstDetails show
 Page components
 Page instfiles

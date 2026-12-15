@@ -661,3 +661,129 @@ def test_pipeline_identifies_species_once_per_burst(tmp_path: Path):
     assert results[0].species_zh == "游隼" and results[0].species_candidates == ["游隼 90%", "猎隼 6%"]
     assert "鸟类筛片>鸟种>游隼" in results[0].keywords
     assert results[2].species_zh == ""  # no bird in that frame
+
+
+# ---------------------------------------------------------------------------
+# Deep review on Windows NVIDIA: llama.cpp llama-server backend
+# ---------------------------------------------------------------------------
+
+FAKE_LLAMA_SERVER = r'''
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+assert "--mmproj" in args and "-m" in args and args[args.index("-ngl") + 1] == "99"
+ANSWER = {"beak_direction": "朝左", "eyes_visible": 1, "head_angle": "侧脸有眼神", "eye_contact": True,
+          "eye_clarity": "极锐", "pose": "飞版展翅", "composition_score": 8.2,
+          "background_score": 9.1, "aesthetic_score": 7.9, "summary": "展翅清晰，背景干净"}
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        self._send(200 if self.path == "/health" else 404, {"status": "ok"})
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        parts = req["messages"][0]["content"]
+        images = [p for p in parts if p["type"] == "image_url"]
+        ok = len(images) == 2 and all(p["image_url"]["url"].startswith("data:image/jpeg;base64,") for p in images)
+        ok = ok and parts[-1]["type"] == "text" and req["temperature"] == 0.0
+        text = "```json\n" + json.dumps(ANSWER, ensure_ascii=False) + "\n```" if ok else "bad request"
+        self._send(200, {"choices": [{"message": {"content": text}}]})
+
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+def _fake_llama_exe(tmp_path: Path) -> Path:
+    import os
+    import stat
+    import sys
+
+    script = tmp_path / "fake_llama.py"
+    script.write_text(FAKE_LLAMA_SERVER, encoding="utf-8")
+    exe = tmp_path / "llama-server"
+    exe.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    assert os.access(exe, os.X_OK)
+    return exe
+
+
+def test_llama_server_evaluator_round_trip(tmp_path: Path):
+    import sys
+
+    import pytest
+
+    if sys.platform == "win32":
+        pytest.skip("uses a POSIX shell wrapper as the fake server")
+    from birdcull.stage2_vlm import LlamaServerVLMEvaluator
+
+    ev = LlamaServerVLMEvaluator(
+        server_exe=_fake_llama_exe(tmp_path),
+        model_paths=lambda: (tmp_path / "m.gguf", tmp_path / "mmproj.gguf"),
+    )
+    try:
+        full = np.random.default_rng(0).integers(0, 255, (900, 1400, 3), dtype=np.uint8)
+        res = ev.evaluate(full, full[100:300, 200:400])
+        assert ev._model is not None  # server stays up between photos
+        assert res.evaluated and res.pose == "飞版展翅" and res.eye_clarity == "极锐"
+        assert res.background_score == 9.1 and res.summary == "展翅清晰，背景干净"
+    finally:
+        ev.unload()
+    assert ev._model is None
+
+
+def test_llama_server_evaluator_reports_crash(tmp_path: Path):
+    import pytest
+
+    from birdcull.stage2_vlm import LlamaServerVLMEvaluator
+
+    bad = tmp_path / "llama-server"
+    bad.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    bad.chmod(0o755)
+    ev = LlamaServerVLMEvaluator(server_exe=bad, model_paths=lambda: (bad, bad))
+    with pytest.raises(RuntimeError, match="退出码 3"):
+        ev.load()
+
+
+def test_deep_backend_follows_bundled_llama_server(tmp_path: Path, monkeypatch):
+    import sys
+
+    from birdcull import config
+
+    exe = tmp_path / "llama-server.exe"
+    monkeypatch.setattr(config, "LLAMA_SERVER_EXE", exe)
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    assert config.detect_deep_backend() is None  # standard Windows edition
+    exe.write_bytes(b"MZ")
+    assert config.detect_deep_backend() == "llama"  # NVIDIA edition
+    monkeypatch.setattr(config.sys, "platform", sys.platform)
+
+
+def test_pipeline_builds_deep_evaluator_for_this_backend(monkeypatch):
+    from birdcull import pipeline as pl
+
+    calls = {"load": 0, "evaluate": 0}
+
+    class Broken:
+        _model = None
+
+        def load(self):
+            calls["load"] += 1
+            raise RuntimeError("无法下载或校验深度精评模型")
+
+        def evaluate(self, *a):
+            calls["evaluate"] += 1
+
+    monkeypatch.setattr(pl, "make_vlm_evaluator", lambda model_id: Broken())
+    p = pl.BirdCullPipeline.__new__(pl.BirdCullPipeline)
+    p._vlm_evaluators = {}
+    assert isinstance(p._get_vlm("x"), Broken)

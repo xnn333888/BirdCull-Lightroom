@@ -23,6 +23,12 @@ from .config import (
     MODELS_DIR,
     PROJECT_DIR,
     DEFAULT_SPECIES_MODEL,
+    GGUF_VLM_DIR,
+    GGUF_VLM_MMPROJ_FILENAME,
+    GGUF_VLM_MMPROJ_SHA256,
+    GGUF_VLM_MODEL_FILENAME,
+    GGUF_VLM_MODEL_SHA256,
+    GGUF_VLM_REPO,
     SPECIES_MODEL_SHA256,
     SPECIES_SOURCE_FILENAME,
     SPECIES_SOURCE_REPO,
@@ -163,6 +169,33 @@ def ensure_flight_model(
     return _download_verified_weight(
         KEYPOINT_MODEL_REPO, FLIGHT_MODEL_FILENAME, FLIGHT_MODEL_SHA256, target, endpoint=endpoint
     )
+
+
+def ensure_gguf_vlm_model(endpoint: Optional[str] = None) -> tuple[Path, Path]:
+    """Download (once) and verify the Qwen2.5-VL GGUF weights for the llama.cpp backend.
+
+    Returns (model, mmproj). Tries huggingface.co, then hf-mirror.com.
+    """
+    paths = []
+    for filename, checksum in (
+        (GGUF_VLM_MODEL_FILENAME, GGUF_VLM_MODEL_SHA256),
+        (GGUF_VLM_MMPROJ_FILENAME, GGUF_VLM_MMPROJ_SHA256),
+    ):
+        got = _download_verified_weight(
+            GGUF_VLM_REPO, filename, checksum, GGUF_VLM_DIR / filename, endpoint=endpoint
+        )
+        if got is None:
+            raise RuntimeError(
+                f"无法下载或校验深度精评模型 {filename}（约 6 GB），请检查网络后重试。"
+            )
+        paths.append(got)
+    return paths[0], paths[1]
+
+
+def gguf_vlm_model_present() -> bool:
+    return (GGUF_VLM_DIR / GGUF_VLM_MODEL_FILENAME).is_file() and (
+        GGUF_VLM_DIR / GGUF_VLM_MMPROJ_FILENAME
+    ).is_file()
 
 
 def ensure_vlm_model(model_id: str = DEFAULT_VLM_MODEL, endpoint: Optional[str] = None) -> Path:

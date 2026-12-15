@@ -22,16 +22,20 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    name: ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.edition }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-15, platform: macos, arch: arm64, python: "3.12"}
-          - {runner: macos-15-intel, platform: macos, arch: x64, python: "3.11"}
-          - {runner: windows-2022, platform: windows, arch: x64, python: "3.12"}
+          - {runner: macos-15, platform: macos, arch: arm64, python: "3.12", edition: standard}
+          - {runner: macos-15-intel, platform: macos, arch: x64, python: "3.11", edition: standard}
+          - {runner: windows-2022, platform: windows, arch: x64, python: "3.12", edition: standard}
+          - {runner: windows-2022, platform: windows, arch: x64, python: "3.12", edition: nvidia}
+    env:
+      BIRDCULL_EDITION: ${{ matrix.edition }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -71,6 +75,9 @@ jobs:
             $h = Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 10
             if (-not $h.yolo_ready -or -not $h.species_ready) { throw "install ${n}: engine not ready: $($h | ConvertTo-Json -Compress)" }
             if (-not (Test-Path (Join-Path $plugin 'Info.lua'))) { throw "install ${n}: plug-in missing" }
+            $llama = Test-Path (Join-Path $data 'llama\llama-server.exe')
+            $wantDeep = $env:BIRDCULL_EDITION -eq 'nvidia'
+            if ($llama -ne $wantDeep -or [bool]$h.deep_supported -ne $wantDeep) { throw "install ${n}: deep review state wrong (llama=$llama, health=$($h | ConvertTo-Json -Compress))" }
           }
           Install-Once 1
           Install-Once 2
@@ -89,7 +96,7 @@ jobs:
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: BirdCull-${{ matrix.platform }}-${{ matrix.arch }}
+          name: BirdCull-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.edition == 'nvidia' && '-nvidia' || '' }}
           path: dist/*
           compression-level: 0
           if-no-files-found: error
@@ -128,7 +135,9 @@ jobs:
           cat > "$notes" <<'NOTES'
           ### 下载安装
           - **macOS 15+（Apple Silicon / Intel）**：按处理器选择 arm64 或 x64 的 `.dmg`，打开后双击「Install BirdCull」。
-          - **Windows 10/11 x64**：运行 `setup.exe`，安装后从开始菜单打开 BirdCull。
+          - **Windows 10/11 x64**：运行 `setup.exe`，安装后从开始菜单打开 BirdCull。两个版本任选其一：
+            - 标准版 `windows-x64-offline.zip`：标准与精细筛片、鸟种识别，不含深度 AI 精评。
+            - NVIDIA 显卡版 `windows-x64-nvidia-offline.zip`：在标准版基础上加入深度 AI 精评，需要 8 GB 以上显存的 NVIDIA 显卡；首次使用时需联网下载约 6 GB 模型。
           - 完整离线安装包内置运行环境、三个标准筛片模型和鸟种识别模型（BioCLIP 2 + 中国鸟类名录 1,365 种）。下载安装包后，安装、筛片与鸟种识别都可断网完成。可选的深度精评模型需要另行下载。
           - 新增「精细筛片」模式：多尺度和切块检测远处小鸟，并用原图分辨率比较连拍组内的鸟眼锐度。
           - 安装包没有受信任的开发者签名，系统可能提示无法验证发布者。
@@ -137,4 +146,4 @@ jobs:
           安装包已在 Apple Silicon、Intel Mac 和 Windows x64 的 GitHub Actions 环境中构建，并通过标准模型筛片测试。
           NOTES
           gh release create "$tag" "${flags[@]}" --title "BirdCull $version" --notes-file "$notes" --generate-notes \
-            installers/BirdCull-macos-arm64/* installers/BirdCull-macos-x64/* installers/BirdCull-windows-x64/*
+            installers/BirdCull-macos-arm64/* installers/BirdCull-macos-x64/* installers/BirdCull-windows-x64/* installers/BirdCull-windows-x64-nvidia/*

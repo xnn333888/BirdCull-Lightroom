@@ -17,7 +17,7 @@ from .image_io import PhotoData, load_photo
 from .scorer import build_keywords, finalize_batch_rankings
 from .species_id import SpeciesIdentifier
 from .stage1_detector import Stage1Detector
-from .stage2_vlm import Stage2VLMEvaluator
+from .stage2_vlm import make_vlm_evaluator
 from .xmp_writer import write_xmp_sidecar
 
 logger = logging.getLogger(__name__)
@@ -56,11 +56,11 @@ class BirdCullPipeline:
     def __init__(self):
         self.stage1 = Stage1Detector()
         self.species = SpeciesIdentifier(device=self.stage1.device)
-        self._vlm_evaluators: dict[str, Stage2VLMEvaluator] = {}
+        self._vlm_evaluators: dict = {}
 
-    def _get_vlm(self, model_id: str) -> Stage2VLMEvaluator:
+    def _get_vlm(self, model_id: str):
         if model_id not in self._vlm_evaluators:
-            self._vlm_evaluators[model_id] = Stage2VLMEvaluator(model_id=model_id)
+            self._vlm_evaluators[model_id] = make_vlm_evaluator(model_id)
         return self._vlm_evaluators[model_id]
 
     @property
@@ -89,6 +89,9 @@ class BirdCullPipeline:
         self.stage1.release_gpu_cache()
 
         had_vlm = any(ev._model is not None for ev in self._vlm_evaluators.values())
+        for ev in self._vlm_evaluators.values():
+            if hasattr(ev, "unload"):
+                ev.unload()
         self._vlm_evaluators.clear()
         gc.collect()
         if had_vlm:
@@ -239,7 +242,18 @@ class BirdCullPipeline:
 
             vlm = self._get_vlm(cfg.vlm_model)
             cand_total = len(cand_indices)
-            for c_i, idx in enumerate(cand_indices, start=1):
+            # Load once up front: the first use may download the model (~6 GB) and a
+            # failure here should explain itself once, not fail every photo.
+            if cand_total and progress_cb:
+                progress_cb(0, cand_total, "stage2", "正在加载深度精评模型（首次使用需下载约 6 GB，请耐心等待）…")
+            load_error = None
+            if cand_total:
+                try:
+                    vlm.load()
+                except Exception as exc:
+                    logger.exception("Stage 2 VLM failed to load")
+                    load_error = exc
+            for c_i, idx in enumerate([] if load_error else cand_indices, start=1):
                 if cancel_check and cancel_check():
                     logger.info("Batch cancelled during Stage 2 at %d/%d", c_i, cand_total)
                     break
@@ -267,6 +281,9 @@ class BirdCullPipeline:
                 if item_cb:
                     item_cb(str(photo_path), results[idx])
 
+            if load_error is not None:
+                for idx in cand_indices:
+                    results[idx].stage2.summary = f"VLM 跳过: {load_error}"
             loaded_cache.clear()
 
         # --- Pass 4: Final Burst-Relative Ranking & Explicit Reasons ---

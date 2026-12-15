@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
+import urllib.request
 import platform
 import plistlib
 import shutil
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -21,6 +25,41 @@ WINDOWS_GUIDE_PDF_NAME = "Windows安装与Lightroom插件加载图解.pdf"
 WINDOWS_GUIDE_TXT_SRC = ROOT / "packaging" / "windows" / "安装与使用说明.txt"
 WINDOWS_GUIDE_TXT_NAME = "安装与使用说明.txt"
 MACOS_GUIDE_TXT_SRC = ROOT / "packaging" / "macos" / "macOS安装说明.txt"
+
+# Windows editions: "standard" (no deep review) and "nvidia", which adds a CUDA build
+# of llama.cpp's llama-server for deep AI review on NVIDIA cards with 8 GB+ VRAM.
+EDITION = os.environ.get("BIRDCULL_EDITION", "standard")
+LLAMA_CPP_REPO = "ggml-org/llama.cpp"
+# Newest published release unless pinned with LLAMA_CPP_TAG=bNNNN. llama.cpp tags
+# every commit, but a release (with binaries) only appears for some of them.
+LLAMA_CPP_TAG = os.environ.get("LLAMA_CPP_TAG", "")
+# CUDA 12.x builds need a recent NVIDIA driver but no CUDA toolkit; the matching
+# cudart package supplies the runtime DLLs.
+_CUDA_VERSION = re.compile(r"cuda-?(\d+)(?:\.(\d+))?", re.IGNORECASE)
+
+
+def _pick_cuda_assets(names: list[str]) -> tuple[str, str]:
+    """Pick the Windows x64 CUDA server build and its matching cudart package.
+
+    Asset names have changed across llama.cpp releases (e.g. llama-b5000-bin-win-cuda-12.4-x64.zip,
+    cudart-llama-bin-win-cuda-12.4-x64.zip), so match loosely and prefer CUDA 12, which
+    runs on a wider range of NVIDIA drivers than newer CUDA majors.
+    """
+    def cuda_key(name: str) -> tuple[int, int]:
+        m = _CUDA_VERSION.search(name)
+        major, minor = (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+        return (major == 12, minor)
+
+    win = [n for n in names if n.lower().endswith(".zip") and "win" in n.lower() and "x64" in n.lower()
+           and "cuda" in n.lower()]
+    runtime = sorted((n for n in win if "cudart" in n.lower()), key=cuda_key, reverse=True)
+    builds = sorted((n for n in win if "cudart" not in n.lower()), key=cuda_key, reverse=True)
+    for build in builds:
+        version = _CUDA_VERSION.search(build).group(0).lower()
+        match = [r for r in runtime if _CUDA_VERSION.search(r).group(0).lower() == version]
+        if match:
+            return build, match[0]
+    raise LookupError(f"No Windows x64 CUDA build with matching cudart in: {names}")
 
 MACOS_APP_SCRIPT = """on run
     set appPath to POSIX path of (path to me)
@@ -190,6 +229,68 @@ def create_windows_zip(setup_exe: Path, zip_path: Path, folder_name: str, guide_
     return zip_path
 
 
+def _github_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
+
+
+def fetch_llama_cpp(target: Path, scratch: Path) -> str:
+    """Download a llama.cpp CUDA build, verify GitHub's sha256 digests, unpack to target.
+
+    Returns the release tag used.
+    """
+    api = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases"
+    if LLAMA_CPP_TAG:
+        releases = [_github_json(f"{api}/tags/{LLAMA_CPP_TAG}")]
+    else:
+        # Newest first. Not every release carries binaries (llama.cpp publishes its
+        # per-build bNNNN binaries as prereleases), so take the newest with a
+        # Windows CUDA build, skipping drafts.
+        releases = [r for page in (1, 2) for r in _github_json(f"{api}?per_page=30&page={page}")
+                    if not r.get("draft")]
+    for release in releases:
+        tag = release["tag_name"]
+        assets = {a["name"]: a for a in release["assets"]}
+        try:
+            build_name, runtime_name = _pick_cuda_assets(list(assets))
+            break
+        except LookupError:
+            print(f"llama.cpp {tag}: no Windows CUDA build ({len(assets)} assets), trying an older release")
+    else:
+        raise SystemExit(f"No llama.cpp release with a Windows CUDA build among {len(releases)} checked")
+    print(f"llama.cpp {tag}: using {build_name} + {runtime_name}")
+    chosen = [assets[build_name], assets[runtime_name]]
+    cuda = _CUDA_VERSION.search(build_name).group(0)
+    target.mkdir(parents=True)
+    for asset in chosen:
+        digest = asset.get("digest") or ""
+        if not digest.startswith("sha256:"):
+            raise SystemExit(f"{asset['name']} has no sha256 digest to verify against")
+        archive = scratch / asset["name"]
+        print(f"Downloading {asset['name']} ({asset['size'] / 2**20:.0f} MB)")
+        urllib.request.urlretrieve(asset["browser_download_url"], archive)
+        with archive.open("rb") as fh:
+            got = hashlib.file_digest(fh, "sha256").hexdigest()
+        if got != digest.removeprefix("sha256:"):
+            raise SystemExit(f"{asset['name']}: sha256 {got} does not match {digest}")
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(target)
+        archive.unlink()
+    # Some releases nest the files in a folder; flatten so llama-server.exe is at the top.
+    if not (target / "llama-server.exe").is_file():
+        nested = next(target.rglob("llama-server.exe"), None)
+        if nested is None:
+            raise SystemExit("llama-server.exe not found in the llama.cpp release")
+        for item in nested.parent.iterdir():
+            shutil.move(str(item), target / item.name)
+    print(f"llama.cpp {tag} (CUDA {cuda}) unpacked: {sorted(p.name for p in target.iterdir())}")
+    return tag
+
+
 def main() -> None:
     macos = sys.platform == "darwin"
     if not (macos or sys.platform == "win32"):
@@ -199,7 +300,10 @@ def main() -> None:
     if machine not in ("arm64", "amd64", "x86_64") or (not macos and arch != "x64"):
         raise SystemExit(f"Unsupported build architecture: {machine}")
     platform_name = "macos" if macos else "windows"
-    name = f"BirdCull-{VERSION}-{platform_name}-{arch}-offline"
+    if EDITION not in ("standard", "nvidia") or (macos and EDITION != "standard"):
+        raise SystemExit(f"Unsupported edition for {platform_name}: {EDITION}")
+    edition_suffix = "" if EDITION == "standard" else f"-{EDITION}"
+    name = f"BirdCull-{VERSION}-{platform_name}-{arch}{edition_suffix}-offline"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     # NSIS uses Windows APIs with MAX_PATH limits when reading the runtime tree.
@@ -226,6 +330,16 @@ def main() -> None:
         "doi:10.14344/IOC.ML.15.2, https://www.worldbirdnames.org/\n",
         encoding="utf-8",
     )
+    if EDITION == "nvidia":
+        with (stage / "ThirdPartyModels.txt").open("a", encoding="utf-8") as notice:
+            notice.write(
+                f"llama.cpp {fetch_llama_cpp(payload / 'llama', scratch)} CUDA build (MIT): "
+                f"https://github.com/{LLAMA_CPP_REPO}\n"
+                "NVIDIA CUDA runtime DLLs, redistributed with llama.cpp under the NVIDIA CUDA EULA\n"
+                "Deep-review model, downloaded on first use (Apache-2.0): "
+                "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF\n"
+            )
+        os.environ["BIRDCULL_EXPECT_DEEP"] = "llama"
     subprocess.run([sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", payload], cwd=ROOT, check=True)
     python = build_runtime(payload, scratch, macos, macos and arch == "x64")
     verify_offline(payload, python, scratch, in_place=macos)
@@ -266,11 +380,21 @@ def main() -> None:
         shutil.copy2(MACOS_GUIDE_TXT_SRC, volume / "macOS安装说明.txt")
 
         image = dist / f"{name}.dmg"
-        subprocess.run(
-            ["hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "BirdCull",
-             "-srcfolder", str(volume), str(image)],
-            check=True,
-        )
+        # hdiutil sometimes fails with "Resource busy" while Spotlight or XProtect
+        # still holds the freshly written folder; retry a few times.
+        for attempt in range(1, 6):
+            try:
+                subprocess.run(
+                    ["hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "BirdCull",
+                     "-srcfolder", str(volume), str(image)],
+                    check=True,
+                )
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 5:
+                    raise
+                print(f"hdiutil create failed (attempt {attempt}); retrying in {15 * attempt} s")
+                time.sleep(15 * attempt)
         subprocess.run(["hdiutil", "verify", str(image)], check=True)
         _maybe_notarize_dmg(image)
     else:
@@ -281,7 +405,8 @@ def main() -> None:
 
         setup_exe = scratch / f"{name}-setup.exe"
         subprocess.run(
-            ["makensis", f"/DBirdCullVersion={VERSION}", f"/DOutputFile={setup_exe}", str(stage / "BirdCull.nsi")],
+            ["makensis", f"/DBirdCullVersion={VERSION}", f"/DOutputFile={setup_exe}",
+             *(["/DPerFileCompression"] if EDITION == "nvidia" else []), str(stage / "BirdCull.nsi")],
             check=True,
         )
         image = dist / f"{name}.zip"

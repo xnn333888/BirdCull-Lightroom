@@ -43,6 +43,24 @@ def _install_models_and_marker(
         staged_marker.replace(marker)
 
 
+def _install_llama(payload: Path, data_dir: Path) -> None:
+    """Windows NVIDIA edition: put the bundled llama.cpp server in data_dir/llama.
+
+    The standard edition carries no llama directory, so installing it over the
+    NVIDIA edition removes deep review again.
+    """
+    source = payload / "llama"
+    target = data_dir / "llama"
+    if not source.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+        return
+    staged = data_dir / "llama.new"
+    shutil.rmtree(staged, ignore_errors=True)
+    shutil.copytree(source, staged)
+    shutil.rmtree(target, ignore_errors=True)
+    staged.replace(target)
+
+
 def install(payload: Path, data_dir: Path, *, in_place_runtime: bool = False) -> Path:
     data_dir.mkdir(parents=True, exist_ok=True)
     models = {
@@ -65,6 +83,7 @@ def install(payload: Path, data_dir: Path, *, in_place_runtime: bool = False) ->
         _install_models_and_marker(payload, data_dir, python, models)
         return python
 
+    _install_llama(payload, data_dir)
     runtimes = data_dir / "runtimes"
     runtimes.mkdir(parents=True, exist_ok=True)
     destination = Path(tempfile.mkdtemp(prefix="python-", dir=runtimes))
